@@ -50,7 +50,7 @@ foreach($dividas as $divida)
         <strong>Contas a pagar:</strong><br />
         <hr />
         <strong>Beneficiário/Dívida:</strong><br />'.mb_convert_encoding($divida['divida_descricao'], "UTF-8", "ISO-8859-1").'
-        <strong>| Valor:</strong> R$ '.$divida['divida_valor'].' | <strong>Vencimento:</strong> '.strftime('%d/%m/%Y', strtotime($divida['divida_vencimento']));
+        <strong>| Valor:</strong> R$ '.$divida['divida_valor'].' | <strong>Vencimento:</strong> '.date('d/m/Y', strtotime($divida['divida_vencimento']));
 
         criaTarefaKamban($tarefa, $divida['divida_vencimento'], 'Pagamentos');
         sleep(5);
@@ -81,7 +81,7 @@ foreach($dividas as $divida)
     <tr style="background: '.$class.'">
         <td '.$tableTdStyle.'>'.$divida['divida_descricao'].'</td>
         <td '.$tableTdStyle.'>R$ '.$divida['divida_valor'].'</td>
-        <td '.$tableTdStyle.'>'.strftime('%d/%m/%Y', strtotime($divida['divida_vencimento'])).'<br />'.$prazo.'</td>
+        <td '.$tableTdStyle.'>'.date('d/m/Y', strtotime($divida['divida_vencimento'])).'<br />'.$prazo.'</td>
     </tr>';
     
 }
@@ -136,5 +136,5 @@ if($alexa != '')
     O total de pagamentos para hoje é de R$'.str_replace('.', ',', $alexasSoma);
     
     alexa($avisoCobrancas);
-    die($avisoCobrancas);
+    echo $avisoCobrancas;
 }
