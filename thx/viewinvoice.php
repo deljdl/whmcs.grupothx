@@ -145,7 +145,7 @@ function viewPaymentData($idFaturaParaEnvio, $invoice)
                         <span>Fatura <strong>#'.$idFaturaParaEnvio.'</strong></span>
                         <strong>R$ '.number_format((float)$dadosCliente[0]->total, 2, ',', '.').'</strong>
                     </div>
-                    <details class="thx-detalhes">
+                    <details class="thx-detalhes"' . ($invoice['status'] === 'Paid' ? ' open' : '') . '>
                         <summary><i class="fa fa-list-ol"></i> Ver itens da fatura</summary>
                         <div class="thx-itens">'.$itensdafatura.'</div>
                     </details>
