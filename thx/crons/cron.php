@@ -77,7 +77,7 @@ $cronsCronThx = [
     ],
     'quota-check' => [
         'path' => $rootDirCronThx . '/thx/crons/quota-check.php',
-        'dias' => [1, 3, 5],
+        'dias' => [1, 2, 3, 4, 5, 6, 7],
         'horas' => [9],
     ],
     // 'libera-mensagens-whatsapp' => [
