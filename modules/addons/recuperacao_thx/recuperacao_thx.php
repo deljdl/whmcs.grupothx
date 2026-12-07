@@ -591,6 +591,7 @@ function recuperacao_thx_output($vars)
                     $item('Ajustar o próximo vencimento conforme o ciclo contratado, contado da data real do pagamento; conferir também a próxima data de faturamento.');
                 } else {
                     $item('Finalizar somente o serviço #'.(int)$p->servico_id.' ('.$esc($p->dominio).'), após conferir todos os bloqueios.');
+                    $item('Verificar se o cliente possui outros serviços ou domínios ativos ou pendentes. Se não possuir, conferir eventuais pendências financeiras e obrigações de retenção de dados antes de excluir manualmente a conta do cliente no WHMCS. Caso possua, preservar a conta.');
                 }
                 $item('Conferir resultado no WHMCS e registrar a conclusão da negociação.');
                 echo '<p><strong>'.($bloqueado ? 'Prévia somente: não execute o encerramento enquanto houver bloqueios.' : 'Nenhuma ação será executada pelo módulo.').'</strong> Os itens marcados não são gravados. A baixa da negociação ainda não está disponível.</p>';
