@@ -169,6 +169,31 @@ function recuperacao_thx_expirada($p)
     return $fim && new DateTimeImmutable('now', new DateTimeZone('America/Sao_Paulo')) >= $fim;
 }
 
+// Motivo do bloqueio do encerramento, compartilhado entre a listagem e o checklist.
+function recuperacao_thx_bloqueio_encerramento($p)
+{
+    if ($p->status === 'paga' || !empty($p->pagamento_at)) {
+        return 'Pagamento registrado.';
+    }
+    if (!empty($p->concluida_at) || !in_array($p->status, ['criada', 'enviada', 'pix_visualizado'], true)) {
+        return 'Negociação já finalizada.';
+    }
+    if (empty($p->enviada_at)) {
+        return 'Aguardando envio da proposta.';
+    }
+    $prazo = recuperacao_thx_prazo_final($p);
+    if (empty($p->aviso_final_at)) {
+        if ($prazo && new DateTimeImmutable('now', $prazo->getTimezone()) < $prazo) {
+            return 'Prazo inicial até '.$prazo->format('d/m/Y H:i').'; depois, aguardar aviso final.';
+        }
+        return 'Aguardando envio do aviso final.';
+    }
+    if (!recuperacao_thx_expirada($p)) {
+        return 'Prazo do aviso final até '.$prazo->format('d/m/Y H:i').'.';
+    }
+    return '';
+}
+
 // Consulta as faturas vencidas atuais, preservando o valor pactuado e o registro original.
 function recuperacao_thx_proposta_atual($p)
 {
@@ -538,11 +563,11 @@ function recuperacao_thx_output($vars)
             echo '<div id="checklist-negociacao" class="panel panel-default"><div class="panel-heading"><strong>Checklist — '.($recuperar ? 'Recuperar cliente' : 'Encerrar negociação').' — '.$esc($p->dominio).' (#'.(int)$p->id.')</strong></div><div class="panel-body">';
             echo '<p>Simulação para execução manual. Marcar os itens não altera dados nem confirma pagamentos.</p>';
             echo '<p><a target="_blank" rel="noopener" href="clientsservices.php?userid='.(int)$p->cliente_id.'&amp;id='.(int)$p->servico_id.'">Abrir serviço #'.(int)$p->servico_id.'</a> | <a target="_blank" rel="noopener" href="clientsinvoices.php?userid='.(int)$p->cliente_id.'&amp;serviceid='.(int)$p->servico_id.'&amp;status=Unpaid">Ver todas as faturas em aberto</a></p>';
-            $bloqueado = false;
-            if (!$recuperar && (!recuperacao_thx_expirada($p) || empty($p->aviso_final_at) || !empty($p->aceita_at) || !empty($p->pix_notificado_at) || !empty($p->pagamento_at) || in_array($p->status, ['pix_visualizado', 'paga'], true))) {
-                $bloqueado = true;
-                echo '<div class="alert alert-warning">Encerramento bloqueado: confira prazo, aviso final e eventual pagamento Pix antes de finalizar.</div>';
-            }
+            $bloqueio = $recuperar ? '' : recuperacao_thx_bloqueio_encerramento($p);
+            $bloqueado = $bloqueio !== '';
+            if ($bloqueado) {
+                echo '<div class="alert alert-warning">Encerramento bloqueado: '.$esc($bloqueio).'</div>';
+            } else {
             try {
                 $atual = recuperacao_thx_proposta_atual($p);
                 $item = static function ($texto) { echo '<div class="checkbox"><label><input type="checkbox"> '.$texto.'</label></div>'; };
@@ -571,6 +596,7 @@ function recuperacao_thx_output($vars)
                 echo '<p><strong>'.($bloqueado ? 'Prévia somente: não execute o encerramento enquanto houver bloqueios.' : 'Nenhuma ação será executada pelo módulo.').'</strong> Os itens marcados não são gravados. A baixa da negociação ainda não está disponível.</p>';
             } catch (\Throwable $e) {
                 echo '<div class="alert alert-danger">Checklist bloqueado: '.$esc(get_class($e) === RuntimeException::class ? $e->getMessage() : 'Falha na consulta; verificar logs.').'</div>';
+            }
             }
             echo '</div></div>';
         }
@@ -691,7 +717,13 @@ function recuperacao_thx_output($vars)
                 } else {
                     $acao .= '<br><a class="btn btn-success btn-xs" style="white-space:normal;margin-top:5px" href="'.$urlChecklist.'recuperar#checklist-negociacao">Confirmar pagamento</a>';
                 }
-                if ($expirada && $p->status === 'enviada' && !empty($p->aviso_final_at) && empty($p->aceita_at) && empty($p->pix_notificado_at) && empty($p->pagamento_at)) {
+                $bloqueio = recuperacao_thx_bloqueio_encerramento($p);
+                if ($bloqueio === '' && $revisao) {
+                    $bloqueio = 'Proposta com revisão necessária; confira o motivo no status.';
+                }
+                if ($bloqueio !== '') {
+                    $acao .= '<br><button type="button" class="btn btn-danger btn-xs" style="white-space:normal;margin-top:5px" disabled>Encerrar por inadimplência</button><br><small style="color:#a66b00">Bloqueado: '.$esc($bloqueio).'</small>';
+                } else {
                     $acao .= '<br><a class="btn btn-danger btn-xs" style="white-space:normal;margin-top:5px" href="'.$urlChecklist.'encerrar#checklist-negociacao">Encerrar por inadimplência</a>';
                 }
             }
