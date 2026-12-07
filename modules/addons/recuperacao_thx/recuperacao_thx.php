@@ -169,7 +169,7 @@ function recuperacao_thx_expirada($p)
     return $fim && new DateTimeImmutable('now', new DateTimeZone('America/Sao_Paulo')) >= $fim;
 }
 
-// Motivo do bloqueio do encerramento, compartilhado entre a listagem e o checklist.
+// Avisos do encerramento, compartilhados entre a listagem e o checklist.
 function recuperacao_thx_bloqueio_encerramento($p)
 {
     if ($p->status === 'paga' || !empty($p->pagamento_at)) {
@@ -564,16 +564,17 @@ function recuperacao_thx_output($vars)
             echo '<p>Simulação para execução manual. Marcar os itens não altera dados nem confirma pagamentos.</p>';
             echo '<p><a target="_blank" rel="noopener" href="clientsservices.php?userid='.(int)$p->cliente_id.'&amp;id='.(int)$p->servico_id.'">Abrir serviço #'.(int)$p->servico_id.'</a> | <a target="_blank" rel="noopener" href="clientsinvoices.php?userid='.(int)$p->cliente_id.'&amp;serviceid='.(int)$p->servico_id.'&amp;status=Unpaid">Ver todas as faturas em aberto</a></p>';
             $bloqueio = $recuperar ? '' : recuperacao_thx_bloqueio_encerramento($p);
-            $bloqueado = $bloqueio !== '';
-            if ($bloqueado) {
-                echo '<div class="alert alert-warning">Encerramento bloqueado: '.$esc($bloqueio).'</div>';
-            } else {
+            $bloqueado = !$recuperar && ($p->status === 'paga' || !empty($p->pagamento_at) || !empty($p->concluida_at));
+            if ($bloqueio !== '') {
+                echo '<div class="alert alert-warning">'.($bloqueado ? 'Encerramento bloqueado: ' : 'Atenção: ').$esc($bloqueio).'</div>';
+            }
+            if (!$bloqueado) {
             try {
                 $atual = recuperacao_thx_proposta_atual($p);
                 $item = static function ($texto) { echo '<div class="checkbox"><label><input type="checkbox"> '.$texto.'</label></div>'; };
                 $item(($recuperar ? 'Confirmar recebimento de ' : 'Confirmar ausência de recebimento de ').'R$ '.number_format((float)$p->valor, 2, ',', '.').' pelo Pix <strong>R'.(int)$p->id.'S'.(int)$p->servico_id.'</strong> ou por outro meio, conferindo o recebimento.');
                 if (!$recuperar) {
-                    $item('Conferir expiração do prazo e envio do aviso final.');
+                    $item('Conferir o prazo e o aviso final; se ainda estiver em andamento, confirmar a decisão de encerramento antecipado.');
                 }
                 echo '<h4>Faturas exclusivas do serviço</h4>';
                 foreach (json_decode($atual->faturas, true) as $f) {
@@ -590,7 +591,7 @@ function recuperacao_thx_output($vars)
                     $item('Reativar somente o serviço #'.(int)$p->servico_id.' e conferir funcionamento da hospedagem.');
                     $item('Ajustar o próximo vencimento conforme o ciclo contratado, contado da data real do pagamento; conferir também a próxima data de faturamento.');
                 } else {
-                    $item('Finalizar somente o serviço #'.(int)$p->servico_id.' ('.$esc($p->dominio).'), após conferir todos os bloqueios.');
+                    $item('Finalizar somente o serviço #'.(int)$p->servico_id.' ('.$esc($p->dominio).'), após conferir os avisos e confirmar a ausência de pagamento.');
                     $item('Verificar se o cliente possui outros serviços ou domínios ativos ou pendentes. Se não possuir, conferir eventuais pendências financeiras e obrigações de retenção de dados antes de excluir manualmente a conta do cliente no WHMCS. Caso possua, preservar a conta.');
                 }
                 $item('Conferir resultado no WHMCS e registrar a conclusão da negociação.');
@@ -722,10 +723,13 @@ function recuperacao_thx_output($vars)
                 if ($bloqueio === '' && $revisao) {
                     $bloqueio = 'Proposta com revisão necessária; confira o motivo no status.';
                 }
-                if ($bloqueio !== '') {
-                    $acao .= '<br><button type="button" class="btn btn-danger btn-xs" style="white-space:normal;margin-top:5px" disabled>Encerrar por inadimplência</button><br><small style="color:#a66b00">Bloqueado: '.$esc($bloqueio).'</small>';
+                if ($p->status === 'paga' || !empty($p->pagamento_at) || $revisao) {
+                    $acao .= '<br><button type="button" class="btn btn-danger btn-xs" style="white-space:normal;margin-top:5px" disabled>Encerrar por inadimplência</button>';
                 } else {
                     $acao .= '<br><a class="btn btn-danger btn-xs" style="white-space:normal;margin-top:5px" href="'.$urlChecklist.'encerrar#checklist-negociacao">Encerrar por inadimplência</a>';
+                }
+                if ($bloqueio !== '') {
+                    $acao .= '<br><small style="color:#a66b00">Atenção: '.$esc($bloqueio).'</small>';
                 }
             }
         } elseif (isset($servicos[$s->id])) {
