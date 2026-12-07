@@ -201,6 +201,30 @@ function recuperacao_thx_proposta_atual($p)
         ->where('ii.type', 'Hosting')->where('ii.relid', $p->servico_id)
         ->where('i.duedate', '>', '0000-00-00')
         ->select('i.id as fatura_id', 'i.duedate')->distinct()->orderBy('i.duedate')->orderBy('i.id')->get()->all();
+    $elegiveis = array_column($faturas, null, 'fatura_id');
+    foreach ($originais ?: [] as $f) {
+        $id = (int)$f['id'];
+        $i = Capsule::table('tblinvoices')->where('id', $id)->where('userid', $p->cliente_id)->first();
+        $prefixo = 'Fatura #'.$id.': ';
+        if (!$i) {
+            throw new RuntimeException($prefixo.'não encontrada para este cliente.');
+        }
+        if ($i->status !== 'Unpaid') {
+            throw new RuntimeException($prefixo.'status atual: '.$i->status.' (esperado: Unpaid).');
+        }
+        if ((float)$i->total !== (float)$f['valor']) {
+            throw new RuntimeException($prefixo.'valor original R$ '.number_format((float)$f['valor'], 2, ',', '.').'; valor atual R$ '.number_format((float)$i->total, 2, ',', '.').'.');
+        }
+        if (!isset($elegiveis[$id]) || $i->duedate >= (new DateTimeImmutable('today', new DateTimeZone('America/Sao_Paulo')))->format('Y-m-d')) {
+            throw new RuntimeException($prefixo.'não está mais entre as faturas vencidas do serviço. Vencimento atual: '.$i->duedate.'.');
+        }
+        $outrosItens = Capsule::table('tblinvoiceitems')->where('invoiceid', $id)->get()->filter(static function ($item) use ($s) {
+            return $item->type !== 'Hosting' || (int)$item->relid !== (int)$s->id;
+        });
+        if ($outrosItens->count()) {
+            throw new RuntimeException($prefixo.'passou a conter itens de outros serviços ou tipos de cobrança.');
+        }
+    }
     $atual = recuperacao_thx_criar_proposta(['servico' => $s, 'faturas' => $faturas], true);
     $dados = json_decode($atual->faturas, true);
     if (!$originais || !$dados) {
@@ -209,7 +233,7 @@ function recuperacao_thx_proposta_atual($p)
     $porId = array_column($dados, null, 'id');
     foreach ($originais as $f) {
         if (!isset($porId[$f['id']]) || (float)$porId[$f['id']]['valor'] !== (float)$f['valor']) {
-            throw new RuntimeException('Uma fatura original foi alterada. A proposta precisa de revisão.');
+            throw new RuntimeException('Fatura #'.(int)$f['id'].': deixou de integrar o acordo ou teve seu valor alterado.');
         }
     }
     $total = array_sum(array_map(static function ($f) {
@@ -531,7 +555,7 @@ function recuperacao_thx_output($vars)
             try {
                 $atual = recuperacao_thx_proposta_atual($p);
                 $item = static function ($texto) { echo '<div class="checkbox"><label><input type="checkbox"> '.$texto.'</label></div>'; };
-                $item(($recuperar ? 'Confirmar recebimento de ' : 'Confirmar ausência de recebimento de ').'R$ '.number_format((float)$p->valor, 2, ',', '.').' pelo Pix <strong>R'.(int)$p->id.'S'.(int)$p->servico_id.'</strong>, no extrato bancário.');
+                $item(($recuperar ? 'Confirmar recebimento de ' : 'Confirmar ausência de recebimento de ').'R$ '.number_format((float)$p->valor, 2, ',', '.').' pelo Pix <strong>R'.(int)$p->id.'S'.(int)$p->servico_id.'</strong> ou por outro meio, conferindo o recebimento.');
                 if (!$recuperar) {
                     $item('Conferir expiração do prazo e envio do aviso final.');
                 }
@@ -618,40 +642,64 @@ function recuperacao_thx_output($vars)
         $acao = '—';
         if ($p) {
             $identificador = '#'.(int)$p->id.'<br><strong>R'.(int)$p->id.'S'.(int)$p->servico_id.'</strong><br><small>'.$esc($p->created_at).'</small>';
-            $status = $esc(in_array($p->status, ['criada', 'enviada'], true) && !empty($p->visualizada_at)
-                ? 'Visualizada' : ($statusNegociacao[$p->status] ?? $p->status));
             $etapas = [];
-            foreach (['created_at' => 'Criação', 'enviada_at' => 'Envio', 'visualizada_at' => 'Primeira abertura',
-                'aceita_at' => 'Aceite', 'pix_notificado_at' => 'Primeiro Pix disponibilizado',
-                'pagamento_at' => 'Pagamento confirmado', 'aviso_final_at' => 'Aviso final',
-                'concluida_at' => 'Conclusão'] as $campo => $rotulo) {
+            foreach (['created_at' => ['Criada', '#64748b'], 'enviada_at' => ['Enviada', '#2563eb'],
+                'visualizada_at' => ['Visualizada', '#0891b2'], 'aceita_at' => ['Aceita', '#9333ea'],
+                'pix_notificado_at' => ['Primeiro Pix disponibilizado', '#a16207'], 'aviso_final_at' => ['Aviso final', '#b45309'],
+                'pagamento_at' => ['Pagamento confirmado', '#15803d'], 'concluida_at' => ['Concluída', '#15803d']] as $campo => [$rotulo, $cor]) {
                 if (!empty($p->$campo)) {
-                    $etapas[] = $esc($rotulo).': '.$esc(date('d/m/Y H:i', strtotime($p->$campo)));
+                    $etapas[] = ['data' => $p->$campo, 'rotulo' => $rotulo, 'cor' => $cor];
                 }
             }
+            $etapas = array_reverse($etapas);
+            usort($etapas, static function ($a, $b) { return strcmp($b['data'], $a['data']); });
+            $titulo = $statusNegociacao[$p->status] ?? $p->status;
+            $cor = '#64748b';
+            if (in_array($p->status, ['criada', 'enviada', 'pix_visualizado'], true) && $etapas) {
+                $titulo = $etapas[0]['rotulo'];
+                $cor = $etapas[0]['cor'];
+            } elseif (in_array($p->status, ['paga', 'concluida'], true)) {
+                $cor = '#15803d';
+            } elseif (in_array($p->status, ['cancelada', 'encerrada'], true)) {
+                $cor = '#dc2626';
+            }
+            $status = '<strong style="color:'.$cor.'">'.$esc($titulo).'</strong>';
             if ($etapas) {
-                $status .= '<details style="margin-top:5px"><summary style="cursor:pointer">Etapas</summary><small>'.implode('<br>', $etapas).'</small></details>';
+                $historico = [];
+                foreach ($etapas as $etapa) {
+                    $historico[] = '<span style="color:'.$etapa['cor'].'">'.$esc($etapa['rotulo']).'</span>: '.$esc(date('d/m/Y H:i', strtotime($etapa['data'])));
+                }
+                $status .= '<details style="margin-top:5px"><summary style="cursor:pointer">Etapas</summary><small>'.implode('<br>', $historico).'</small></details>';
             }
             $ativa = in_array($p->status, ['criada', 'enviada', 'pix_visualizado'], true);
             $expirada = $ativa && recuperacao_thx_expirada($p);
             if ($expirada) {
                 $status .= '<br><small>Prazo encerrado</small>';
             }
-            if ($ativa) {
+            $revisao = false;
+            if ($ativa || $p->status === 'paga') {
                 try {
                     $p = recuperacao_thx_proposta_atual($p);
                     if ($p->compartilhadas) {
                         $status .= '<br><small style="color:#a66b00">Faturas compartilhadas fora do acordo: #'.implode(', #', array_map('intval', $p->compartilhadas)).'</small>';
                     }
                 } catch (\Throwable $e) {
-                    $status .= '<br><small>Revisão necessária</small>';
+                    $revisao = true;
+                    $motivo = get_class($e) === RuntimeException::class ? $e->getMessage() : 'Falha na consulta; verificar logs.';
+                    $status = '<strong style="color:#dc2626">Revisão necessária</strong><br><small style="color:#dc2626">'.nl2br($esc($motivo)).'</small><br>'.$status;
                 }
-                $acao = '<a class="btn btn-default btn-xs" target="_blank" rel="noopener noreferrer" href="'.$esc(recuperacao_thx_link($p, $urlBase)).'">Abrir proposta</a>';
+                if ($ativa) {
+                    $acao = '<a class="btn btn-default btn-xs" target="_blank" rel="noopener noreferrer" href="'.$esc(recuperacao_thx_link($p, $urlBase)).'">Abrir proposta</a>';
+                }
             }
             $valores = '<small>Total: R$ '.number_format((float)$p->valor + (float)$p->perdao, 2, ',', '.').'</small><br><strong>R$ '.number_format((float)$p->valor, 2, ',', '.').'</strong><br><small>Desconto: R$ '.number_format((float)$p->perdao, 2, ',', '.').'</small>';
             if (($ativa || $p->status === 'paga') && empty($p->concluida_at)) {
                 $urlChecklist = 'addonmodules.php?module=recuperacao_thx&amp;proposta_id='.(int)$p->id.'&amp;checklist=';
-                $acao .= '<br><a class="btn btn-success btn-xs" style="white-space:normal;margin-top:5px" href="'.$urlChecklist.'recuperar#checklist-negociacao">Confirmar pagamento</a>';
+                if ($revisao) {
+                    $acao .= '<br><button type="button" class="btn btn-success btn-xs" style="white-space:normal;margin-top:5px" disabled>Confirmar pagamento</button>';
+                } else {
+                    $acao .= '<br><a class="btn btn-success btn-xs" style="white-space:normal;margin-top:5px" href="'.$urlChecklist.'recuperar#checklist-negociacao">Confirmar pagamento</a>';
+                }
                 if ($expirada && $p->status === 'enviada' && !empty($p->aviso_final_at) && empty($p->aceita_at) && empty($p->pix_notificado_at) && empty($p->pagamento_at)) {
                     $acao .= '<br><a class="btn btn-danger btn-xs" style="white-space:normal;margin-top:5px" href="'.$urlChecklist.'encerrar#checklist-negociacao">Encerrar por inadimplência</a>';
                 }
