@@ -14,9 +14,9 @@ $token = $_SESSION['asaas_review_token'];
 $environment = 'production';
 $apply = ($_POST['action'] ?? '') === 'apply';
 $only = (int) ($_POST['client_id'] ?? 0);
-echo '<h2>Revisão de clientes Asaas — Produção</h2><form method="post"><input type="hidden" name="token" value="' . $token . '"><label>ID do cliente (opcional para consulta): <input type="number" min="1" name="client_id"></label> <button name="action" value="check">Consultar</button> <button name="action" value="apply" onclick="return confirm(\'Atualizar somente o nome deste cliente no Asaas?\')">Corrigir cliente</button></form>';
+echo '<h2>Revisão de clientes Asaas — Produção</h2><form method="post"><input type="hidden" name="token" value="' . $token . '"><label>ID do cliente (vazio = todos): <input type="number" min="1" name="client_id"></label> <button name="action" value="check">Consultar</button> <button name="action" value="apply" onclick="return confirm(\'Atualizar somente o nome dos clientes elegíveis no Asaas? Sem ID, todos serão corrigidos.\')">Corrigir (todos se ID vazio)</button></form>';
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') { exit; }
-if (!hash_equals($token, (string) ($_POST['token'] ?? '')) || !in_array($_POST['action'] ?? '', ['check', 'apply'], true) || ($apply && $only < 1)) { http_response_code(400); exit('Solicitação inválida. Informe o ID para corrigir.'); }
+if (!hash_equals($token, (string) ($_POST['token'] ?? '')) || !in_array($_POST['action'] ?? '', ['check', 'apply'], true) || ($only < 0) || (!empty($_POST['client_id']) && !ctype_digit((string) $_POST['client_id']))) { http_response_code(400); exit('Solicitação inválida.'); }
 echo '<pre>';
 $gateway = getGatewayVariables('asaas');
 $key = trim((string) ($gateway['productionApiKey'] ?? ''));
@@ -30,6 +30,7 @@ do {
         if (!preg_match('/^whmcs-client-([1-9][0-9]*)$/D', $customer['externalReference'] ?? '', $m)) { continue; }
         $id = (int) $m[1];
         if ($only && $id !== $only) { continue; }
+        if ($id === 71) { echo "Cliente 71: revisão manual necessária; ignorado.\n"; continue; }
         try {
             $client = Capsule::table('tblclients')->where('id', $id)->first();
             $name = trim((string) ($client->companyname ?? ''));
