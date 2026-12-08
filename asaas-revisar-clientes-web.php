@@ -30,7 +30,6 @@ do {
         if (!preg_match('/^whmcs-client-([1-9][0-9]*)$/D', $customer['externalReference'] ?? '', $m)) { continue; }
         $id = (int) $m[1];
         if ($only && $id !== $only) { continue; }
-        if ($id === 71) { echo "Cliente 71: revisão manual necessária; ignorado.\n"; continue; }
         try {
             $client = Capsule::table('tblclients')->where('id', $id)->first();
             $name = trim((string) ($client->companyname ?? ''));
