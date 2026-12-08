@@ -292,6 +292,133 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && (isset($_POST['invoice_id']
     $searchValue = $searchId ? (string)$searchId : '';
     $searchHidden = '<input type="hidden" name="efi_search" value="' . $searchValue . '">';
     $url = htmlspecialchars($ggnbwhmcsadminurl . 'addonmodules.php?module=gofasgerencianet', ENT_QUOTES, 'UTF-8');
+
+    // Saneamento pontual: não consulta a Efí ao abrir a página.
+    if ($api_mode === 'live') {
+        $dupEscape = static function ($value) {
+            return htmlspecialchars((string)$value, ENT_QUOTES, 'UTF-8');
+        };
+        $dupCandidates = Capsule::select("
+            SELECT d.invoice_id, d.charge_id, f.userid, f.status AS invoice_status,
+                   f.total, f.duedate,
+                   EXISTS (SELECT 1 FROM gofasgerencianetboleto g
+                       WHERE g.invoice_id=d.invoice_id AND g.charge_id=d.charge_id
+                       AND g.api_mode='live') AS stored
+            FROM (
+                SELECT invoice_id, charge_id FROM gofasgerencianetboleto
+                WHERE api_mode='live' AND invoice_id>0 AND charge_id>0
+                UNION
+                SELECT invoice_id, charge_id FROM efi_notificacoes
+                WHERE invoice_id>0 AND charge_id>0
+            ) d JOIN tblinvoices f ON f.id=d.invoice_id
+            ORDER BY f.id, d.charge_id
+        ");
+        $dupGroups = array();
+        foreach ($dupCandidates as $candidate) $dupGroups[(int)$candidate->invoice_id][] = $candidate;
+        $dupGroups = array_filter($dupGroups, static function ($group) { return count($group)>1; });
+        $dupAction = (string)($_POST['efi_dup_action'] ?? '');
+        $dupId = (int)($_POST['efi_dup_invoice'] ?? 0);
+        $dupRows = array();
+        $dupMessage = '';
+        if ($valid && $dupAction === 'check' && isset($dupGroups[$dupId])) {
+            $group = $dupGroups[$dupId];
+            $invoice = $group[0];
+            $current = 0;
+            $info = localAPI('GetInvoice', array('invoiceid'=>$dupId), $whmcs_admin);
+            $transactions = $info['transactions']['transaction'] ?? array();
+            if (isset($transactions['transid'])) $transactions = array($transactions);
+            foreach (array_reverse($transactions) as $transaction) {
+                if (preg_match('/^ggnb_live_(?:waiting|unpaid|_notification)-([0-9]+)(?:\[(?:new|waiting|unpaid|paid|identified)\])?$/', (string)($transaction['transid'] ?? ''), $m)) {
+                    $current = (int)$m[1];
+                    break;
+                }
+            }
+            if (!$current) foreach ($group as $candidate) if ($candidate->stored) $current = max($current, (int)$candidate->charge_id);
+            $allValid = ($info['result'] ?? '') === 'success';
+            foreach ($group as $candidate) {
+                $cid = (int)$candidate->charge_id;
+                try {
+                    $data = $api->detailCharge(array('id'=>$cid))['data'] ?? array();
+                    $status = (string)($data['status'] ?? '');
+                    $custom = (string)($data['custom_id'] ?? $data['metadata']['custom_id'] ?? '');
+                    $amount = (int)($data['total'] ?? -1);
+                    $match = (int)($data['charge_id'] ?? 0)===$cid && $custom===(string)$dupId
+                        && $amount===(int)round((float)$invoice->total*100) && $status!=='';
+                    $allValid = $allValid && $match;
+                    $dupRows[$cid] = array('status'=>$status, 'match'=>$match, 'amount'=>$amount,
+                        'due'=>(string)($data['payment']['banking_billet']['expire_at'] ?? ''),
+                        'stored'=>(bool)$candidate->stored);
+                } catch (\Throwable $e) {
+                    $allValid = false;
+                    $dupRows[$cid] = array('status'=>'Falha na consulta', 'match'=>false, 'amount'=>-1, 'due'=>'', 'stored'=>(bool)$candidate->stored);
+                    $dupMessage = 'Consulta interrompida por falha na API. Nenhuma cobrança desta fatura foi classificada para cancelamento.';
+                    break;
+                }
+                usleep(500000);
+            }
+            $active = array('new','waiting','unpaid');
+            $keep = $dupRows[$current] ?? array();
+            $paymentSeen = false;
+            foreach ($dupRows as $entry) if (in_array($entry['status'], array('paid','identified','settled'), true)) $paymentSeen = true;
+            foreach ($dupRows as $cid => $entry) {
+                $recommendation = 'Preservar / revisar';
+                if (in_array($entry['status'], array('canceled','expired'), true)) $recommendation = 'Encerrada';
+                elseif ($allValid && in_array($entry['status'], $active, true)) {
+                    if (in_array($invoice->invoice_status, array('Paid','Cancelled'), true)) $recommendation = 'Candidata a cancelamento';
+                    elseif ($invoice->invoice_status==='Unpaid' && !$paymentSeen && $cid!==$current
+                        && !empty($keep['stored']) && in_array($keep['status'] ?? '',array('waiting','unpaid'),true)
+                        && $keep['due']===(string)$invoice->duedate && $entry['due']===$keep['due']) $recommendation = 'Candidata a cancelamento';
+                }
+                $dupRows[$cid]['recommendation'] = $recommendation;
+            }
+        }
+        echo '<details class="efi-box" id="efi-duplicates"><summary style="cursor:pointer;font-size:17px;font-weight:600">Cobranças duplicadas ('.count($dupGroups).' faturas)</summary>'
+            .'<p>Diagnóstico pontual em produção. Nenhuma consulta automática ou cancelamento. São consideradas as cobranças locais e notificações recebidas.</p>'
+            .'<button type="button" class="btn btn-primary" id="efi-dup-start">Consultar duplicidades em lote</button> '
+            .'<button type="button" class="btn btn-default" id="efi-dup-stop" disabled>Parar</button> '
+            .'<span id="efi-dup-progress"></span><div style="overflow:auto"><table class="table"><thead><tr><th>Fatura</th><th>Cliente ID</th><th>WHMCS</th><th>Valor</th><th>Cobranças conhecidas</th><th>Resultado Efí</th></tr></thead><tbody>';
+        foreach ($dupGroups as $id=>$group) {
+            $invoice=$group[0];
+            echo '<tr data-dup-id="'.$id.'"><td>#'.$id.'</td><td>'.(int)$invoice->userid.'</td><td>'.$dupEscape($invoice->invoice_status).'</td><td>R$ '.number_format((float)$invoice->total,2,',','.').'</td><td>';
+            foreach ($group as $candidate) echo (int)$candidate->charge_id.($candidate->stored?' (local)':' (log)').'<br>';
+            echo '</td><td class="efi-dup-result">';
+            if ($dupId===$id && $dupAction==='check' && $valid) {
+                foreach ($dupRows as $cid=>$entry) {
+                    echo '<div><strong>'.$cid.'</strong> — '.$dupEscape($entry['status']).' | '.$dupEscape($entry['due'])
+                        .' | '.($entry['amount']>=0?'R$ '.number_format($entry['amount']/100,2,',','.'):'—')
+                        .' | '.($entry['match']?'IDs/valor conferem':'Divergência ou falha')
+                        .($cid===$current?' | Selecionada pelo gateway':'')
+                        .' | '.$dupEscape($entry['recommendation']).'</div>';
+                }
+                if ($dupMessage) echo '<strong data-dup-failure="1">'.$dupEscape($dupMessage).'</strong>';
+            } else echo 'Não consultado';
+            echo '</td></tr>';
+        }
+        echo '</tbody></table></div></details>';
+        echo '<script>(function(){const panel=document.getElementById("efi-duplicates");if(!panel)return;
+            const start=document.getElementById("efi-dup-start"),stop=document.getElementById("efi-dup-stop"),progress=document.getElementById("efi-dup-progress");
+            let running=false;
+            stop.onclick=function(){running=false;stop.disabled=true;};
+            start.onclick=async function(){if(running)return;running=true;start.disabled=true;stop.disabled=false;
+                const rows=Array.from(panel.querySelectorAll("tr[data-dup-id]"));let done=0;
+                try{for(const row of rows){if(!running)break;
+                    const body=new URLSearchParams({efi_dup_action:"check",efi_dup_invoice:row.dataset.dupId,efi_token:'.json_encode($_SESSION['efi_conferencia_token']).'});
+                    progress.textContent=done+"/"+rows.length+" — consultando fatura "+row.dataset.dupId;
+                    const response=await fetch("addonmodules.php?module=gofasgerencianet",{method:"POST",body:body,credentials:"same-origin"});
+                    if(!response.ok)throw Error("HTTP "+response.status);
+                    const doc=new DOMParser().parseFromString(await response.text(),"text/html");
+                    const result=doc.querySelector("tr[data-dup-id=\""+row.dataset.dupId+"\"] .efi-dup-result");
+                    if(!result||result.textContent.trim()==="Não consultado")throw Error("Resposta inválida");
+                    row.querySelector(".efi-dup-result").innerHTML=result.innerHTML;
+                    done++;if(result.querySelector("[data-dup-failure]"))throw Error("Falha na Efí; lote interrompido");
+                    if(running)await new Promise(resolve=>setTimeout(resolve,1000));
+                }progress.textContent=done+"/"+rows.length+(running?" — concluído":" — interrompido");
+                }catch(e){progress.textContent=done+"/"+rows.length+" — "+e.message;}
+                finally{running=false;start.disabled=false;stop.disabled=true;}
+            };})();</script>';
+    }
+
+
     // Diagnóstico manual de fatura (somente leitura).
     echo '<div class="panel panel-default" style="margin:15px 0"><div class="panel-heading"><strong>Diagnóstico de fatura Efí</strong></div><div class="panel-body">'
         . '<form method="get" action="addonmodules.php" class="form-inline">'
