@@ -17,12 +17,14 @@ use Gerencianet\Gerencianet;
 include __DIR__.'/gofasgerencianetboleto/includes/configuration.php';
 
 function gofasgerencianetboleto_link( $params ) {
+    return ggnb_process_billet($params);
+}
 
-	// Verify if generate billet
-	if ( (stripos($_SERVER['REQUEST_URI'], 'viewinvoice') ) or 
-	( !stripos($_SERVER['REQUEST_URI'], 'viewinvoice') and ($params['billetonemail'] ) ) ) {
-		$generate_billet = true;
-	}
+function ggnb_process_billet($params, $allowCreation = false) {
+
+	// Apenas o hook Invoice Created autoriza a emissão.
+    $requestUri = (string)($_SERVER['REQUEST_URI'] ?? '');
+    $generate_billet = $allowCreation || stripos($requestUri, 'viewinvoice') !== false || !empty($params['billetonemail']);
 	
 	include __DIR__.'/gofasgerencianetboleto/includes/params.php';
 	
@@ -63,6 +65,10 @@ function gofasgerencianetboleto_link( $params ) {
             $trans_id = (int)$boletoLocal->charge_id;
         }
 
+        if (!$trans_id && !$allowCreation && !$error) {
+            return '';
+        }
+
         if ($trans_id && !$error) {
             $chargeExistID = (int)$trans_id;
             $link = trim((string)($boletoLocal->link ?? ''));
@@ -87,6 +93,7 @@ function gofasgerencianetboleto_link( $params ) {
                 } else {
                     // Para cobranças antigas em new, concluir o boleto no mesmo ID.
                     if (($chargeData['status'] ?? '') === 'new') {
+                        if (!$allowCreation) return '';
                         if ((string)($chargeData['custom_id'] ?? '') !== (string)$invoice_id
                             || (int)($chargeData['total'] ?? 0) !== (int)round($invoiceTotal * 100)) {
                             $error = 'Cobrança '.$trans_id.' não corresponde à fatura '.$invoice_id.'.';
@@ -188,7 +195,9 @@ function gofasgerencianetboleto_link( $params ) {
         }
 
 		/// The firt billet for the invoice
-		elseif ( !$trans_id and !$error ) {
+		elseif ( $allowCreation && !$trans_id && !$error
+            && ($GetInvoiceResults['status'] ?? '') === 'Unpaid'
+            && ($GetInvoiceResults['paymentmethod'] ?? '') === 'gofasgerencianetboleto' ) {
 
 			if ( (float)$invoiceTotal >= (float)$minimunAmount) {
                 // One Step: emitir o boleto em uma única requisição à Efí.
@@ -297,12 +306,12 @@ function gofasgerencianetboleto_link( $params ) {
 			include __DIR__.'/gofasgerencianetboleto/includes/debug.php';
 			return $error . $css;
 		}
-		elseif ( !$error and $redirectToBillet and stripos($_SERVER['REQUEST_URI'], 'viewinvoice.php') ) {
+		elseif ( !$allowCreation && !$error && $redirectToBillet && stripos($requestUri, 'viewinvoice.php') !== false ) {
 			header_remove();
 			header("Location: $link",TRUE,303);
 			exit;
 		}
-		elseif( !$error and !$redirectToBillet and stripos($_SERVER['REQUEST_URI'], 'viewinvoice.php')) {
+		elseif( !$allowCreation && !$error && !$redirectToBillet && stripos($requestUri, 'viewinvoice.php') !== false ) {
 			
 			//////////// Resultado ///////////
 			$expire_at_v = strtotime($expire_at);

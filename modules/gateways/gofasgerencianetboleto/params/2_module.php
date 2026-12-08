@@ -26,7 +26,7 @@ if ( $sandbox ) {
 	$api_mode				= 'live';
 }
 
-if ( stripos($_SERVER['REQUEST_URI'], 'viewinvoice.php' ) ) { // Verifica se a página é uma fatura
+if ( empty($allowCreation) && stripos((string)($_SERVER['REQUEST_URI'] ?? ''), 'viewinvoice.php') !== false ) { // Verifica se a página é uma fatura
 	$isInvoice	= true;
 	$debug		= $params['debug'];
 	
@@ -41,17 +41,17 @@ if ($isInvoice and $params['debug']){
 	$debug	= false;
 }
 
-if (!$debug and !$_REQUEST['redirectToBillet']) {
+if (!$debug and !($_REQUEST['redirectToBillet'] ?? null)) {
 	$redirectToBillet	= $params['redirecttobillet'];
 }
-if (!$debug and $_REQUEST['redirectToBillet'] === "true") {
+if (!$debug and ($_REQUEST['redirectToBillet'] ?? null) === "true") {
 	$redirectToBillet	= true;
 }
-if ( $debug and $_REQUEST['redirectToBillet'] === "true") {
+if ( $debug and ($_REQUEST['redirectToBillet'] ?? null) === "true") {
 	$redirectToBillet	= true;
 	$debug = false;
 }
-if ($_REQUEST['redirectToBillet'] === "false") {
+if (($_REQUEST['redirectToBillet'] ?? null) === "false") {
 	$redirectToBillet	= false;
 }
 $log = $params['log'];

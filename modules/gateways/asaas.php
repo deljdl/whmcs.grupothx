@@ -99,6 +99,7 @@ function asaas_link($params)
 
     try {
         $charge = asaas_get_or_create_charge($params);
+        if (!$charge) return '';
         $id = (string) $charge['charge_id'];
         $boleto = (string) ($charge['bank_slip_url'] ?? '');
         $html = $environment === 'sandbox'

@@ -296,7 +296,7 @@ function asaas_store_pix($key, $invoiceId, $paymentId, $environment)
     ]);
 }
 
-function asaas_get_or_create_charge($params)
+function asaas_get_or_create_charge($params, $allowCreation = false)
 {
     $invoiceId = (int) ($params['invoiceid'] ?? 0);
     $environment = (string) ($params['environment'] ?? 'sandbox');
@@ -346,6 +346,10 @@ function asaas_get_or_create_charge($params)
             asaas_record_issuance($invoiceId, (string) $items[0]['id'], $environment);
             asaas_sync_prior_notifications($invoiceId, (string) $items[0]['id'], $environment);
             return (array) Capsule::table('asaas_cobrancas')->where('invoice_id', $invoiceId)->first();
+        }
+
+        if (!$allowCreation) {
+            return [];
         }
 
         $invoice = localAPI('GetInvoice', ['invoiceid' => $invoiceId]);
