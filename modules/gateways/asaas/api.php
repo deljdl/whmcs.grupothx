@@ -194,6 +194,12 @@ function asaas_sync_prior_notifications($invoiceId, $paymentId, $environment = '
 function asaas_get_customer($key, $client, $environment)
 {
     $clientId = (int) ($client['id'] ?? 0);
+    $name = trim((string) ($client['firstname'] ?? '') . ' ' . (string) ($client['lastname'] ?? ''));
+    $document = asaas_cpf_cnpj($clientId, !empty($client['companyname']));
+    $companyName = trim((string) ($client['companyname'] ?? ''));
+    if (strlen($document) === 14) {
+        $name = $companyName;
+    }
     $reference = 'whmcs-client-' . $clientId;
     $existing = asaas_api($key, 'GET', 'customers?externalReference=' . rawurlencode($reference) . '&limit=10', null, $environment);
     $items = $existing['data'] ?? [];
@@ -206,12 +212,16 @@ function asaas_get_customer($key, $client, $environment)
             throw new RuntimeException('Identificador do cliente Asaas inválido.');
         }
         // Asaas não deve enviar notificações aos clientes.
-        asaas_api($key, 'PUT', 'customers/' . rawurlencode($id), ['notificationDisabled' => true], $environment);
+        $update = ['notificationDisabled' => true];
+        if (strlen($document) === 14 && $companyName !== ''
+            && preg_replace('/\D/', '', (string) ($items[0]['cpfCnpj'] ?? '')) === $document
+            && trim((string) ($items[0]['name'] ?? '')) !== $companyName) {
+            $update['name'] = $companyName;
+        }
+        asaas_api($key, 'PUT', 'customers/' . rawurlencode($id), $update, $environment);
         return $id;
     }
 
-    $name = trim((string) ($client['firstname'] ?? '') . ' ' . (string) ($client['lastname'] ?? ''));
-    $document = asaas_cpf_cnpj($clientId, !empty($client['companyname']));
     if ($clientId < 1 || $name === '' || $document === '') {
         throw new RuntimeException('Preencha o nome e CPF/CNPJ do cliente WHMCS antes de emitir.');
     }
