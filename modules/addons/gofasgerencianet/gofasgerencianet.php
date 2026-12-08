@@ -303,7 +303,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && (isset($_POST['invoice_id']
                    f.total, f.duedate,
                    EXISTS (SELECT 1 FROM gofasgerencianetboleto g
                        WHERE g.invoice_id=d.invoice_id AND g.charge_id=d.charge_id
-                       AND g.api_mode='live') AS stored
+                       AND g.api_mode='live') AS is_stored
             FROM (
                 SELECT invoice_id, charge_id FROM gofasgerencianetboleto
                 WHERE api_mode='live' AND invoice_id>0 AND charge_id>0
@@ -333,7 +333,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && (isset($_POST['invoice_id']
                     break;
                 }
             }
-            if (!$current) foreach ($group as $candidate) if ($candidate->stored) $current = max($current, (int)$candidate->charge_id);
+            if (!$current) foreach ($group as $candidate) if ($candidate->is_stored) $current = max($current, (int)$candidate->charge_id);
             $allValid = ($info['result'] ?? '') === 'success';
             foreach ($group as $candidate) {
                 $cid = (int)$candidate->charge_id;
@@ -347,10 +347,10 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && (isset($_POST['invoice_id']
                     $allValid = $allValid && $match;
                     $dupRows[$cid] = array('status'=>$status, 'match'=>$match, 'amount'=>$amount,
                         'due'=>(string)($data['payment']['banking_billet']['expire_at'] ?? ''),
-                        'stored'=>(bool)$candidate->stored);
+                        'stored'=>(bool)$candidate->is_stored);
                 } catch (\Throwable $e) {
                     $allValid = false;
-                    $dupRows[$cid] = array('status'=>'Falha na consulta', 'match'=>false, 'amount'=>-1, 'due'=>'', 'stored'=>(bool)$candidate->stored);
+                    $dupRows[$cid] = array('status'=>'Falha na consulta', 'match'=>false, 'amount'=>-1, 'due'=>'', 'stored'=>(bool)$candidate->is_stored);
                     $dupMessage = 'Consulta interrompida por falha na API. Nenhuma cobrança desta fatura foi classificada para cancelamento.';
                     break;
                 }
@@ -380,7 +380,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && (isset($_POST['invoice_id']
         foreach ($dupGroups as $id=>$group) {
             $invoice=$group[0];
             echo '<tr data-dup-id="'.$id.'"><td>#'.$id.'</td><td>'.(int)$invoice->userid.'</td><td>'.$dupEscape($invoice->invoice_status).'</td><td>R$ '.number_format((float)$invoice->total,2,',','.').'</td><td>';
-            foreach ($group as $candidate) echo (int)$candidate->charge_id.($candidate->stored?' (local)':' (log)').'<br>';
+            foreach ($group as $candidate) echo (int)$candidate->charge_id.($candidate->is_stored?' (local)':' (log)').'<br>';
             echo '</td><td class="efi-dup-result">';
             if ($dupId===$id && $dupAction==='check' && $valid) {
                 foreach ($dupRows as $cid=>$entry) {
