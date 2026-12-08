@@ -311,7 +311,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && (isset($_POST['invoice_id']
                 SELECT invoice_id, charge_id FROM efi_notificacoes
                 WHERE invoice_id>0 AND charge_id>0
             ) d JOIN tblinvoices f ON f.id=d.invoice_id
-            ORDER BY f.id, d.charge_id
+            WHERE EXISTS (
+                SELECT 1 FROM efi_notificacoes n
+                WHERE n.invoice_id=d.invoice_id
+                AND n.data_recebimento >= '2026-11-09 00:00:00'
+            )
+            ORDER BY f.id DESC, d.charge_id
         ");
         $dupGroups = array();
         foreach ($dupCandidates as $candidate) $dupGroups[(int)$candidate->invoice_id][] = $candidate;
@@ -373,7 +378,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && (isset($_POST['invoice_id']
             }
         }
         echo '<details class="efi-box" id="efi-duplicates"><summary style="cursor:pointer;font-size:17px;font-weight:600">Cobranças duplicadas ('.count($dupGroups).' faturas)</summary>'
-            .'<p>Diagnóstico pontual em produção. Nenhuma consulta automática ou cancelamento. São consideradas as cobranças locais e notificações recebidas.</p>'
+            .'<p>Diagnóstico pontual em produção. Nenhuma consulta automática ou cancelamento. Faturas com notificações recebidas desde 09/11/2026, incluindo suas cobranças locais.</p>'
             .'<button type="button" class="btn btn-primary" id="efi-dup-start">Consultar duplicidades em lote</button> '
             .'<button type="button" class="btn btn-default" id="efi-dup-stop" disabled>Parar</button> '
             .'<span id="efi-dup-progress"></span><div style="overflow:auto"><table class="table"><thead><tr><th>Fatura</th><th>Cliente ID</th><th>WHMCS</th><th>Valor</th><th>Cobranças conhecidas</th><th>Resultado Efí</th></tr></thead><tbody>';
