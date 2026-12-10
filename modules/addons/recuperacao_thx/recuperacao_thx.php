@@ -493,11 +493,11 @@ function recuperacao_thx_output($vars)
             } else {
                 try {
                     $p = Capsule::table('mod_recuperacao_thx')->where('id', (int)$_POST['excluir_proposta'])->first();
-                    if ($p && !Capsule::table('tblclients')->where('id', $p->cliente_id)->exists()) {
+                    if ($p && (!Capsule::table('tblclients')->where('id', $p->cliente_id)->exists() || !Capsule::table('tblhosting')->where('id', $p->servico_id)->where('userid', $p->cliente_id)->exists())) {
                         Capsule::table('mod_recuperacao_thx')->where('id', $p->id)->delete();
                         echo '<div class="alert alert-success">Proposta excluída.</div>';
                     } else {
-                        echo '<div class="alert alert-warning">Exclusão permitida somente para propostas de clientes inexistentes.</div>';
+                        echo '<div class="alert alert-warning">Exclusão permitida somente para propostas de clientes ou hospedagens inexistentes.</div>';
                     }
                 } finally {
                     flock($lock, LOCK_UN);
@@ -683,9 +683,9 @@ function recuperacao_thx_output($vars)
         $identificador = $valores = '—';
         $status = 'Sem proposta';
         $acao = '—';
-        if ($clienteExcluido) {
+        if ($clienteExcluido || ($p && $s->domainstatus === 'Indisponível')) {
             $identificador = '#'.(int)$p->id.'<br><strong>R'.(int)$p->id.'S'.(int)$p->servico_id.'</strong><br><small>'.$esc($p->created_at).'</small>';
-            $status = '<strong style="color:#dc2626">Cliente excluído</strong><br><small>O cliente não existe mais no WHMCS.</small>';
+            $status = $clienteExcluido ? '<strong style="color:#dc2626">Cliente excluído</strong><br><small>O cliente não existe mais no WHMCS.</small>' : '<strong style="color:#dc2626">Hospedagem indisponível</strong><br><small>O serviço não existe mais para este cliente.</small>';
             $acao = '<form method="post" action="addonmodules.php?module=recuperacao_thx"><input type="hidden" name="csrf_recuperacao" value="'.$esc($_SESSION['recuperacao_thx_csrf']).'"><button type="submit" class="btn btn-danger btn-xs" name="excluir_proposta" value="'.(int)$p->id.'" onclick="return confirm(&quot;Excluir definitivamente esta proposta?&quot;)">Excluir proposta</button></form>';
         } elseif ($p) {
             $identificador = '#'.(int)$p->id.'<br><strong>R'.(int)$p->id.'S'.(int)$p->servico_id.'</strong><br><small>'.$esc($p->created_at).'</small>';
