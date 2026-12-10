@@ -83,7 +83,7 @@ if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {
                         $acao = 'Revisar encerramento';
                         $detalhes .= '; '.recuperacao_thx_prever_encerramento($p);
                     }
-                } elseif ($p->status === 'pix_visualizado') {
+                } elseif ($p->status === 'pix_visualizado' && (!empty($p->aviso_final_at) || empty($p->enviada_at) || new DateTimeImmutable('now', $hoje->getTimezone()) < recuperacao_thx_prazo_final($p))) {
                     $acao = 'Conferir recebimento Pix';
                     $detalhes .= '; Somente se o pagamento for confirmado: '.recuperacao_thx_prever_cancelamentos($p).'; conferir reativação e novo vencimento.';
                 } elseif (empty($p->enviada_at)) {
@@ -92,7 +92,7 @@ if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {
                 } else {
                     $fim = recuperacao_thx_prazo_final($p);
                     $ultimo = new DateTimeImmutable($p->ultimo_envio_at ?? $p->enviada_at, $hoje->getTimezone());
-                    if (empty($p->aviso_final_at) && $hoje >= $fim->modify('-5 days')->setTime(0, 0)) {
+                    if (empty($p->aviso_final_at) && new DateTimeImmutable('now', $hoje->getTimezone()) >= $fim) {
                         $acao = 'Aviso final';
                         $detalhes .= '; '.recuperacao_thx_comunicar($atual, 'final');
                         $p = \WHMCS\Database\Capsule::table('mod_recuperacao_thx')->where('id', $p->id)->first();
