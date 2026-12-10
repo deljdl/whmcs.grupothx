@@ -460,10 +460,12 @@ function recuperacao_thx_comunicar($p, $tipo)
     return implode('; ', $resultado);
 }
 
-function recuperacao_thx_novo_vencimento($data, $ciclo)
+function recuperacao_thx_novo_vencimento($p, $ciclo)
 {
     $meses = ['Monthly' => 1, 'Quarterly' => 3, 'Semi-Annually' => 6, 'Annually' => 12, 'Biennially' => 24, 'Triennially' => 36];
-    if (!isset($meses[$ciclo])) { return null; }
+    $datas = array_column(json_decode($p->faturas, true) ?: [], 'vencimento');
+    if (!isset($meses[$ciclo]) || !$datas) { return null; }
+    $data = new DateTimeImmutable(max($datas), new DateTimeZone('America/Sao_Paulo'));
     $mes = $data->modify('first day of this month')->modify('+'.$meses[$ciclo].' months');
     return $mes->setDate((int)$mes->format('Y'), (int)$mes->format('m'), min((int)$data->format('d'), (int)$mes->format('t')));
 }
@@ -576,7 +578,7 @@ function recuperacao_thx_output($vars)
                         if (!$servico || $servico->domainstatus !== 'Active') {
                             throw new RuntimeException('Reative o serviço antes de concluir.');
                         }
-                        $vencimento = recuperacao_thx_novo_vencimento($data, $servico->billingcycle);
+                        $vencimento = recuperacao_thx_novo_vencimento($p, $servico->billingcycle);
                         if (!$vencimento || $servico->nextduedate !== $vencimento->format('Y-m-d') || $servico->nextinvoicedate !== $vencimento->format('Y-m-d')) {
                             throw new RuntimeException('Confira e ajuste o próximo vencimento e a próxima data de faturamento antes de concluir.');
                         }
@@ -697,11 +699,9 @@ function recuperacao_thx_output($vars)
             $dataPagamento = !empty($p->pagamento_at) ? substr($p->pagamento_at, 0, 10) : $hoje->format('Y-m-d');
             $servico = Capsule::table('tblhosting')->where('id', $p->servico_id)->where('userid', $p->cliente_id)->first(['billingcycle']);
             $ciclo = $servico->billingcycle ?? '';
-            $meses = ['Monthly' => 1, 'Quarterly' => 3, 'Semi-Annually' => 6, 'Annually' => 12, 'Biennially' => 24, 'Triennially' => 36];
             if ($recuperar) {
-                $vencimento = recuperacao_thx_novo_vencimento(new DateTimeImmutable($dataPagamento, $hoje->getTimezone()), $ciclo);
-                echo '<div class="alert alert-info"><label>Data real do pagamento: <input type="date" form="finalizar-checklist" name="data_pagamento" id="recuperacao-data-pagamento" value="'.$esc($dataPagamento).'" max="'.$hoje->format('Y-m-d').'" required></label><br>Ciclo: '.$esc(['Monthly'=>'Mensal','Quarterly'=>'Trimestral','Semi-Annually'=>'Semestral','Annually'=>'Anual','Biennially'=>'Bienal','Triennially'=>'Trienal'][$ciclo] ?? $ciclo).'<br><strong>Próximo vencimento e próxima data de faturamento: <span id="recuperacao-vencimento">'.($vencimento ? $vencimento->format('d/m/Y') : 'Conferir ciclo contratado').'</span></strong></div>';
-                echo '<script>document.getElementById("recuperacao-data-pagamento").addEventListener("change",function(){var a=this.value.split("-").map(Number),m='.(int)($meses[$ciclo] ?? 0).';if(!m||!this.value)return;var d=new Date(a[0],a[1]-1+m,1);d.setDate(Math.min(a[2],new Date(d.getFullYear(),d.getMonth()+1,0).getDate()));document.getElementById("recuperacao-vencimento").textContent=d.toLocaleDateString("pt-BR");});</script>';
+                $vencimento = recuperacao_thx_novo_vencimento($p, $ciclo);
+                echo '<div class="alert alert-info"><label>Data real do pagamento: <input type="date" form="finalizar-checklist" name="data_pagamento" id="recuperacao-data-pagamento" value="'.$esc($dataPagamento).'" max="'.$hoje->format('Y-m-d').'" required></label><br>Ciclo: '.$esc(['Monthly'=>'Mensal','Quarterly'=>'Trimestral','Semi-Annually'=>'Semestral','Annually'=>'Anual','Biennially'=>'Bienal','Triennially'=>'Trienal'][$ciclo] ?? $ciclo).'<br><strong>Próximo vencimento e próxima data de faturamento (ciclo original): <span id="recuperacao-vencimento">'.($vencimento ? $vencimento->format('d/m/Y') : 'Conferir ciclo contratado').'</span></strong></div>';
             }
             try {
                 $atual = recuperacao_thx_proposta_atual($p);
@@ -723,7 +723,7 @@ function recuperacao_thx_output($vars)
                 }
                 if ($recuperar) {
                     $item('Reativar somente o serviço #'.(int)$p->servico_id.' e conferir funcionamento da hospedagem.');
-                    $item('Ajustar o próximo vencimento conforme o ciclo contratado, contado da data real do pagamento; conferir também a próxima data de faturamento.');
+                    $item('Ajustar o próximo vencimento e a próxima data de faturamento conforme o calendário original do serviço, sem reiniciar o ciclo na data do pagamento.');
                 } else {
                     $item('Finalizar somente o serviço #'.(int)$p->servico_id.' ('.$esc($p->dominio).'), após conferir os avisos e confirmar a ausência de pagamento.');
                     $item('Verificar se o cliente possui outros serviços ou domínios ativos ou pendentes. Se não possuir, conferir eventuais pendências financeiras e obrigações de retenção de dados antes de excluir manualmente a conta do cliente no WHMCS. Caso possua, preservar a conta.');
