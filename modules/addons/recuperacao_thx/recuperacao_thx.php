@@ -145,9 +145,7 @@ function recuperacao_thx_prazo_final($p)
         return null;
     }
     $inicio = new DateTimeImmutable($p->enviada_at, new DateTimeZone('America/Sao_Paulo'));
-    $mes = $inicio->modify('first day of this month')->modify('+1 month');
-    $fim = $mes->setDate((int)$mes->format('Y'), (int)$mes->format('m'),
-        min((int)$inicio->format('d'), (int)$mes->format('t')));
+    $fim = $inicio->modify('+7 days');
     if (!empty($p->aviso_final_at)) {
         $controle = json_decode($p->controle_envios ?? '', true) ?: [];
         if (!empty($controle['final']['prazo_final'])) {
@@ -375,7 +373,7 @@ function recuperacao_thx_comunicar($p, $tipo)
     $lote = $controle[$chave] ?? [];
     if ($tipo === 'final') {
         $lote['inicio_aviso'] = $lote['inicio_aviso'] ?? $agora;
-        $lote['prazo_final'] = $lote['prazo_final'] ?? (new DateTimeImmutable($lote['inicio_aviso'], new DateTimeZone('America/Sao_Paulo')))->modify('+5 days')->format('Y-m-d H:i:s');
+        $lote['prazo_final'] = $lote['prazo_final'] ?? (new DateTimeImmutable($lote['inicio_aviso'], new DateTimeZone('America/Sao_Paulo')))->modify('+3 days')->format('Y-m-d H:i:s');
         $dataLimite = (new DateTimeImmutable($lote['prazo_final'], new DateTimeZone('America/Sao_Paulo')))->format('d/m/Y \à\s H:i:s');
         $servico = $p->produto.(!empty($p->dominio) ? ' ('.$p->dominio.')' : '');
         $assunto = 'AVISO FINAL — ENCERRAMENTO DE SERVIÇO';
@@ -484,10 +482,35 @@ function recuperacao_thx_output($vars)
     if (empty($_SESSION['recuperacao_thx_csrf'])) {
         $_SESSION['recuperacao_thx_csrf'] = bin2hex(random_bytes(32));
     }
+    if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['excluir_proposta'])) {
+        if (!is_string($_POST['csrf_recuperacao'] ?? null) || !hash_equals($_SESSION['recuperacao_thx_csrf'], $_POST['csrf_recuperacao'])) {
+            echo '<div class="alert alert-warning">Solicitação inválida.</div>';
+        } else {
+            $lock = fopen(sys_get_temp_dir().'/thx-recuperacao-cron.lock', 'c');
+            if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) {
+                echo '<div class="alert alert-warning">Outra execução de recuperação está em andamento.</div>';
+                if ($lock) { fclose($lock); }
+            } else {
+                try {
+                    $p = Capsule::table('mod_recuperacao_thx')->where('id', (int)$_POST['excluir_proposta'])->first();
+                    if ($p && !Capsule::table('tblclients')->where('id', $p->cliente_id)->exists()) {
+                        Capsule::table('mod_recuperacao_thx')->where('id', $p->id)->delete();
+                        echo '<div class="alert alert-success">Proposta excluída.</div>';
+                    } else {
+                        echo '<div class="alert alert-warning">Exclusão permitida somente para propostas de clientes inexistentes.</div>';
+                    }
+                } finally {
+                    flock($lock, LOCK_UN);
+                    fclose($lock);
+                }
+            }
+        }
+    }
     $propostas = Capsule::table('mod_recuperacao_thx')->get()->keyBy('servico_id');
     $urlBase = rtrim((string)Capsule::table('tblconfiguration')->where('setting', 'SystemURL')->value('value'), '/');
     echo '<div class="alert alert-info">Envio real de propostas por e-mail e WhatsApp. Cancelamentos de faturas e finalização de serviços permanecem em simulação.</div>';
     echo '<p>Data de referência: '.$hoje->format('d/m/Y').' | Elegíveis a partir de 2 meses de atraso: '.$esc($limite2).'</p>';
+    echo '<p><strong>Prazos:</strong> negociação inicial de 7 dias; aviso final de 3 dias após o envio (10 dias nominais).</p>';
     echo '<form id="simulacao-negociacoes" method="post"><input type="hidden" name="csrf_recuperacao" value="'.$esc($_SESSION['recuperacao_thx_csrf']).'">
         <label><input type="checkbox" id="selecionar-todas-negociacoes"> Selecionar todas para negociação</label>
         <button type="submit" class="btn btn-primary" name="enviar_negociacoes" value="1" onclick="return confirm(&quot;Enviar propostas reais aos serviços selecionados?&quot;)">Enviar propostas (e-mail e WhatsApp)</button></form>';
@@ -650,6 +673,7 @@ function recuperacao_thx_output($vars)
     foreach ($registros as $registro) {
         $s = $registro['servico'];
         $p = $propostas[$s->id] ?? null;
+        $clienteExcluido = $p && !Capsule::table('tblclients')->where('id', $p->cliente_id)->exists();
         $links = [];
         foreach ($registro['faturas'] as $f) {
             $links[] = '<a target="_blank" rel="noopener" href="invoices.php?action=edit&amp;id='.(int)$f->fatura_id.'">#'.(int)$f->fatura_id.'</a> ('.$esc(date('d/m/Y', strtotime($f->duedate))).')';
@@ -659,7 +683,11 @@ function recuperacao_thx_output($vars)
         $identificador = $valores = '—';
         $status = 'Sem proposta';
         $acao = '—';
-        if ($p) {
+        if ($clienteExcluido) {
+            $identificador = '#'.(int)$p->id.'<br><strong>R'.(int)$p->id.'S'.(int)$p->servico_id.'</strong><br><small>'.$esc($p->created_at).'</small>';
+            $status = '<strong style="color:#dc2626">Cliente excluído</strong><br><small>O cliente não existe mais no WHMCS.</small>';
+            $acao = '<form method="post" action="addonmodules.php?module=recuperacao_thx"><input type="hidden" name="csrf_recuperacao" value="'.$esc($_SESSION['recuperacao_thx_csrf']).'"><button type="submit" class="btn btn-danger btn-xs" name="excluir_proposta" value="'.(int)$p->id.'" onclick="return confirm(&quot;Excluir definitivamente esta proposta?&quot;)">Excluir proposta</button></form>';
+        } elseif ($p) {
             $identificador = '#'.(int)$p->id.'<br><strong>R'.(int)$p->id.'S'.(int)$p->servico_id.'</strong><br><small>'.$esc($p->created_at).'</small>';
             $etapas = [];
             foreach (['created_at' => ['Criada', '#64748b'], 'enviada_at' => ['Enviada', '#2563eb'],
@@ -692,6 +720,11 @@ function recuperacao_thx_output($vars)
             }
             $ativa = in_array($p->status, ['criada', 'enviada', 'pix_visualizado'], true);
             $expirada = $ativa && recuperacao_thx_expirada($p);
+            if ($ativa && ($prazo = recuperacao_thx_prazo_final($p))) {
+                $agora = new DateTimeImmutable('now', $prazo->getTimezone());
+                $restante = $agora < $prazo ? $agora->diff($prazo)->format('%a d %h h %i min') : 'prazo atingido';
+                $status .= '<br><small><strong>'.(empty($p->aviso_final_at) ? 'Prazo inicial: ' : 'Expiração: ').$esc($prazo->format('d/m/Y H:i')).'</strong><br>'.$esc($restante).'</small>';
+            }
             if ($expirada) {
                 $status .= '<br><small>Prazo encerrado</small>';
             }
@@ -737,7 +770,7 @@ function recuperacao_thx_output($vars)
         }
         $atraso = $s->duedate ? $esc(date('d/m/Y', strtotime($s->duedate))).'<br><small>'.$hoje->diff(new DateTimeImmutable($s->duedate, $hoje->getTimezone()))->days.' dias</small>' : '—';
         echo '<tr>
-            <td>'.$checkbox.'<a href="clientssummary.php?userid='.(int)$s->userid.'">'.$esc(trim($s->firstname.' '.$s->lastname.' '.$s->companyname)).'</a></td>
+            <td>'.($clienteExcluido ? 'Cliente #'.(int)$s->userid : $checkbox.'<a href="clientssummary.php?userid='.(int)$s->userid.'">'.$esc(trim($s->firstname.' '.$s->lastname.' '.$s->companyname)).'</a>').'</td>
             <td><a href="clientsservices.php?userid='.(int)$s->userid.'&amp;id='.(int)$s->id.'">'.$esc($s->produto.' / '.$s->domain).'</a></td>
             <td>'.$esc($statusServico[$s->domainstatus] ?? $s->domainstatus).'</td>
             <td>'.$atraso.'</td>
