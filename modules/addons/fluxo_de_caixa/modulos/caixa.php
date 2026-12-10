@@ -44,11 +44,18 @@
 						</td>
 					</tr>
 		</form>';
-		if(isset($_GET['pagou']))
+		if(isset($_POST['pagou']) || (isset($_GET['pagou']) && $_GET['pagou'] === '0'))
 		{
-			$dataPagamento = $_GET['pagou'] == 1 ? "NOW()" : "'0000-00-00 00:00:00'";
-			$pagar = "UPDATE dividas SET divida_paga = {$_GET['pagou']}, divida_data_pagamento = {$dataPagamento} WHERE divida_id =".$_GET['divida_id'];
-			mysql_query($pagar);
+			$paga = isset($_POST['pagou']) && $_POST['pagou'] === '1' ? 1 : 0;
+			$id = (int) ($_POST['divida_id'] ?? $_GET['divida_id'] ?? 0);
+			$banco = trim((string) ($_POST['divida_banco'] ?? ''));
+			if ($id > 0 && (!$paga || $banco !== '')) {
+				\WHMCS\Database\Capsule::table('dividas')->where('divida_id', $id)->update([
+					'divida_paga' => $paga,
+					'divida_data_pagamento' => $paga ? \WHMCS\Database\Capsule::raw('NOW()') : '0000-00-00 00:00:00',
+					'divida_banco' => $paga ? mb_substr($banco, 0, 100) : null,
+				]);
+			}
 		}
 
 		if(isset($_GET['apagou']))
@@ -203,6 +210,9 @@
 				$pago += $divida['divida_valor'];
 				$class = 'success';
 				$prazo = 'Paga em '.strftime('%d/%m/%Y às %H:%M', strtotime($divida['divida_data_pagamento']));
+				if (!empty($divida['divida_banco'])) {
+					$prazo .= ' — '.htmlspecialchars($divida['divida_banco'], ENT_QUOTES, 'UTF-8');
+				}
 			}
 			else
 			{
@@ -421,9 +431,13 @@
 		<script>
 		function pagaDivida(id, paga)
 		{
-			paga = paga == 1 ? 0 : 1;
-			url = '{$path}caixa&pagou='+paga+'&divida_id='+id;
-			location = url;
+			if (paga == 1) {
+				location = '{$path}caixa&pagou=0&divida_id='+id;
+				return;
+			}
+			document.getElementById('pagamento_divida_id').value = id;
+			document.getElementById('pagamento_banco').value = '';
+			$('#modalPagamentoDivida').modal('show');
 		}
 		function setEdicaoEmLinha(el,campo,id)
 		{
@@ -446,6 +460,32 @@
 
 		</script>";
 ?>
+
+<div class="modal fade" id="modalPagamentoDivida" tabindex="-1" role="dialog">
+	<div class="modal-dialog" role="document">
+		<div class="modal-content">
+			<form method="post" action="<?=htmlspecialchars($path.'caixa', ENT_QUOTES, 'UTF-8')?>">
+				<div class="modal-header"><h4 class="modal-title">Registrar pagamento</h4></div>
+				<div class="modal-body">
+					<input type="hidden" name="pagou" value="1">
+					<input type="hidden" name="divida_id" id="pagamento_divida_id">
+					<label for="pagamento_banco">Banco utilizado</label>
+					<input type="text" class="form-control" id="pagamento_banco" name="divida_banco" list="bancosPagamento" autocomplete="on" maxlength="100" required>
+					<datalist id="bancosPagamento">
+						<option value="Nubank">
+						<option value="Asaas">
+						<option value="Efí">
+						<option value="Mercado Pago">
+					</datalist>
+				</div>
+				<div class="modal-footer">
+					<button type="button" class="btn btn-default" data-dismiss="modal">Cancelar</button>
+					<button type="submit" class="btn btn-success">Confirmar pagamento</button>
+				</div>
+			</form>
+		</div>
+	</div>
+</div>
 
 <div class="row">
 	<div class="col-md-12 nopadding">
