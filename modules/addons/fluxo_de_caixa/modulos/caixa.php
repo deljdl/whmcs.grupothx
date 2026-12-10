@@ -49,12 +49,15 @@
 			$paga = isset($_POST['pagou']) && $_POST['pagou'] === '1' ? 1 : 0;
 			$id = (int) ($_POST['divida_id'] ?? $_GET['divida_id'] ?? 0);
 			$banco = trim((string) ($_POST['divida_banco'] ?? ''));
-			if ($id > 0 && (!$paga || $banco !== '')) {
+			$valor = str_replace(',', '.', trim((string) ($_POST['divida_valor'] ?? '')));
+			$vencimento = (string) ($_POST['divida_vencimento'] ?? '');
+			$data = (string) ($_POST['divida_data_pagamento'] ?? '');
+			if ($id > 0 && (!$paga || ($banco !== '' && is_numeric($valor) && (float) $valor >= 0 && preg_match('/^\d{4}-\d{2}-\d{2}$/', $vencimento) && preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/', $data)))) {
 				\WHMCS\Database\Capsule::table('dividas')->where('divida_id', $id)->update([
 					'divida_paga' => $paga,
-					'divida_data_pagamento' => $paga ? \WHMCS\Database\Capsule::raw('NOW()') : '0000-00-00 00:00:00',
+					'divida_data_pagamento' => $paga ? str_replace('T', ' ', $data).':00' : '0000-00-00 00:00:00',
 					'divida_banco' => $paga ? mb_substr($banco, 0, 100) : null,
-				]);
+				] + ($paga ? ['divida_valor' => $valor, 'divida_vencimento' => $vencimento] : []));
 			}
 		}
 
@@ -212,6 +215,8 @@
 				$prazo = 'Paga em '.strftime('%d/%m/%Y às %H:%M', strtotime($divida['divida_data_pagamento']));
 				if (!empty($divida['divida_banco'])) {
 					$prazo .= ' — '.htmlspecialchars($divida['divida_banco'], ENT_QUOTES, 'UTF-8');
+				} else {
+					$prazo .= ' — Banco não informado';
 				}
 			}
 			else
@@ -252,7 +257,7 @@
 
 
 			}
-			$paga = '<td><span class="label label-'.$class.'" onclick="pagaDivida('.$divida['divida_id'].', '.$divida['divida_paga'].')" style="cursor:pointer;">'.($divida['divida_paga'] == 1 ? 'Paga' : 'Pagar').'</span> <button class="btn btn-danger" style="float: right;padding: 1px 7px;" onClick="javascript:deleteDivida('.$divida['divida_id'].')">x</button></td>';
+			$paga = '<td><span class="label label-'.$class.'" data-divida="'.htmlspecialchars(json_encode(['descricao' => $divida['divida_descricao'], 'valor' => $divida['divida_valor'], 'vencimento' => $divida['divida_vencimento']]), ENT_QUOTES, 'UTF-8').'" onclick="pagaDivida('.$divida['divida_id'].', '.$divida['divida_paga'].', this)" style="cursor:pointer;">'.($divida['divida_paga'] == 1 ? 'Paga' : 'Pagar').'</span> <button class="btn btn-danger" style="float: right;padding: 1px 7px;" onClick="javascript:deleteDivida('.$divida['divida_id'].')">x</button></td>';
 			$caixaout .= '<tr class="'.$class.'"><td style="line-height: 15px;"><span contenteditable="true" ondblclick="setEdicaoEmLinha(this, \'divida_descricao\', '.$divida['divida_id'].')">'.$divida['divida_descricao'].'</span><br /><br /><small class="label label-'.$class.'" style="font-size: 70%;">'.$prazo.'</small></td><td> R$ <span contenteditable="true" ondblclick="setEdicaoEmLinha(this, \'divida_valor\', '.$divida['divida_id'].')">'.$divida['divida_valor'].'</span></td><td><span contenteditable="true" ondblclick="setEdicaoEmLinha(this, \'divida_vencimento\', '.$divida['divida_id'].')">'.strftime('%d/%m/%Y', strtotime($divida['divida_vencimento'])).'</span></td>'.$paga.'</tr>';
 			$saida += $divida['divida_valor'];
 
@@ -429,13 +434,19 @@
 
 		echo "
 		<script>
-		function pagaDivida(id, paga)
+		function pagaDivida(id, paga, el)
 		{
 			if (paga == 1) {
 				location = '{$path}caixa&pagou=0&divida_id='+id;
 				return;
 			}
+			var dados = JSON.parse(el.getAttribute('data-divida'));
 			document.getElementById('pagamento_divida_id').value = id;
+			document.getElementById('pagamento_descricao').textContent = dados.descricao;
+			document.getElementById('pagamento_valor').value = dados.valor;
+			document.getElementById('pagamento_vencimento').value = dados.vencimento.substring(0, 10);
+			var agora = new Date();
+			document.getElementById('pagamento_data').value = new Date(agora.getTime() - agora.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 			document.getElementById('pagamento_banco').value = '';
 			$('#modalPagamentoDivida').modal('show');
 		}
@@ -469,6 +480,19 @@
 				<div class="modal-body">
 					<input type="hidden" name="pagou" value="1">
 					<input type="hidden" name="divida_id" id="pagamento_divida_id">
+					<p><strong id="pagamento_descricao"></strong></p>
+					<div class="form-group">
+						<label for="pagamento_valor">Valor (R$)</label>
+						<input type="number" step="0.01" min="0" class="form-control" id="pagamento_valor" name="divida_valor" required>
+					</div>
+					<div class="form-group">
+						<label for="pagamento_vencimento">Vencimento</label>
+						<input type="date" class="form-control" id="pagamento_vencimento" name="divida_vencimento" required>
+					</div>
+					<div class="form-group">
+						<label for="pagamento_data">Data do pagamento</label>
+						<input type="datetime-local" class="form-control" id="pagamento_data" name="divida_data_pagamento" required>
+					</div>
 					<label for="pagamento_banco">Banco utilizado</label>
 					<input type="text" class="form-control" id="pagamento_banco" name="divida_banco" list="bancosPagamento" autocomplete="on" maxlength="100" required>
 					<datalist id="bancosPagamento">
