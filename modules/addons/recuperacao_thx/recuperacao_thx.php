@@ -473,6 +473,8 @@ function recuperacao_thx_agradecer($p)
     require_once dirname(__DIR__, 3).'/tarifasTHX.php';
     $cliente = Capsule::table('tblclients')->where('id', $p->cliente_id)->first();
     if (!$cliente) { throw new RuntimeException('Cliente não encontrado para agradecimento.'); }
+    $base = rtrim((string)Capsule::table('tblconfiguration')->where('setting', 'SystemURL')->value('value'), '/');
+    $imagem = $base.'/thx/assets/images/cabecalho-negociacao.jpg';
     $assunto = 'Negociação concluída com sucesso!';
     $msg = "Olá, {primeiro_nome}!\n\nParabéns pela regularização do seu serviço!\n\nAgradecemos pela confiança no Grupo THX e ficamos felizes em continuar fazendo parte da trajetória do seu negócio.\n\nDesejamos muito sucesso, crescimento e excelentes resultados nessa nova etapa.\n\nConte sempre com nossa equipe para ajustes, melhorias em seu site, desenvolvimento de novas funcionalidades e soluções que possam contribuir para o crescimento da sua empresa.\n\nEstamos à disposição!\n\nEquipe Grupo THX";
     $controle = json_decode($p->controle_envios ?? '', true) ?: [];
@@ -483,12 +485,14 @@ function recuperacao_thx_agradecer($p)
         Capsule::table('mod_recuperacao_thx')->where('id', $p->id)->update(['controle_envios' => json_encode($controle)]);
         try {
             if ($canal === 'email') {
-                $html = nl2br(htmlspecialchars(str_replace('{primeiro_nome}', $cliente->firstname, $msg), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'));
+                $html = '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:600px;margin:0 auto;font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:1.55;color:#142237;background:#ffffff">'
+                    .'<tr><td><img src="'.htmlspecialchars($imagem, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8').'" width="600" alt="Grupo THX" style="display:block;width:100%;max-width:600px;height:auto;border:0"></td></tr>'
+                    .'<tr><td style="padding:20px">'.nl2br(htmlspecialchars(str_replace('{primeiro_nome}', $cliente->firstname, $msg), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8')).'</td></tr></table>';
                 $retorno = enviaEmailTHX('', $cliente->id, $assunto, $html, true);
                 if (($retorno['result'] ?? '') !== 'success') { throw new RuntimeException('Envio não confirmado.'); }
                 $controle['agradecimento'][$canal] = 'aceito';
             } else {
-                $controle['agradecimento'][$canal] = enviaWhatsAppTodosOsContatos($cliente->id, $msg, '', '', '', 2, '', '', '', 1);
+                $controle['agradecimento'][$canal] = enviaWhatsAppTodosOsContatos($cliente->id, $msg, $imagem, '', '', 2, '', '', '', 1);
             }
         } catch (\Throwable $e) {
             $controle['agradecimento'][$canal] = 'revisão necessária';
