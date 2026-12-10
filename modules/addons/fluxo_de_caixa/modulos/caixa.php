@@ -49,7 +49,7 @@
 			$paga = isset($_POST['pagou']) && $_POST['pagou'] === '1' ? 1 : 0;
 			$id = (int) ($_POST['divida_id'] ?? $_GET['divida_id'] ?? 0);
 			$banco = trim((string) ($_POST['divida_banco'] ?? ''));
-			$valor = str_replace(',', '.', trim((string) ($_POST['divida_valor'] ?? '')));
+			$valor = str_replace(',', '.', str_replace('.', '', trim((string) ($_POST['divida_valor'] ?? ''))));
 			$vencimento = (string) ($_POST['divida_vencimento'] ?? '');
 			$data = (string) ($_POST['divida_data_pagamento'] ?? '');
 			if ($id > 0 && (!$paga || ($banco !== '' && is_numeric($valor) && (float) $valor >= 0 && preg_match('/^\d{4}-\d{2}-\d{2}$/', $vencimento) && preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/', $data)))) {
@@ -443,7 +443,7 @@
 			var dados = JSON.parse(el.getAttribute('data-divida'));
 			document.getElementById('pagamento_divida_id').value = id;
 			document.getElementById('pagamento_descricao').textContent = dados.descricao;
-			document.getElementById('pagamento_valor').value = dados.valor;
+			document.getElementById('pagamento_valor').value = Number(dados.valor).toLocaleString('pt-BR', {minimumFractionDigits: 2, maximumFractionDigits: 2});
 			document.getElementById('pagamento_vencimento').value = dados.vencimento.substring(0, 10);
 			var agora = new Date();
 			document.getElementById('pagamento_data').value = new Date(agora.getTime() - agora.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
@@ -483,7 +483,7 @@
 					<p><strong id="pagamento_descricao"></strong></p>
 					<div class="form-group">
 						<label for="pagamento_valor">Valor (R$)</label>
-						<input type="number" step="0.01" min="0" class="form-control" id="pagamento_valor" name="divida_valor" required>
+						<input type="text" inputmode="numeric" class="form-control" id="pagamento_valor" name="divida_valor" oninput="this.value = (Number(this.value.replace(/[^0-9]/g, '')) / 100).toLocaleString('pt-BR', {minimumFractionDigits: 2, maximumFractionDigits: 2})" required>
 					</div>
 					<div class="form-group">
 						<label for="pagamento_vencimento">Vencimento</label>
