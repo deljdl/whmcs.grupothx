@@ -460,6 +460,45 @@ function recuperacao_thx_comunicar($p, $tipo)
     return implode('; ', $resultado);
 }
 
+function recuperacao_thx_novo_vencimento($data, $ciclo)
+{
+    $meses = ['Monthly' => 1, 'Quarterly' => 3, 'Semi-Annually' => 6, 'Annually' => 12, 'Biennially' => 24, 'Triennially' => 36];
+    if (!isset($meses[$ciclo])) { return null; }
+    $mes = $data->modify('first day of this month')->modify('+'.$meses[$ciclo].' months');
+    return $mes->setDate((int)$mes->format('Y'), (int)$mes->format('m'), min((int)$data->format('d'), (int)$mes->format('t')));
+}
+
+function recuperacao_thx_agradecer($p)
+{
+    require_once dirname(__DIR__, 3).'/tarifasTHX.php';
+    $cliente = Capsule::table('tblclients')->where('id', $p->cliente_id)->first();
+    if (!$cliente) { throw new RuntimeException('Cliente não encontrado para agradecimento.'); }
+    $assunto = 'Negociação concluída com sucesso!';
+    $msg = "Olá, {primeiro_nome}!\n\nParabéns pela regularização do seu serviço!\n\nAgradecemos pela confiança no Grupo THX e ficamos felizes em continuar fazendo parte da trajetória do seu negócio.\n\nDesejamos muito sucesso, crescimento e excelentes resultados nessa nova etapa.\n\nConte sempre com nossa equipe para ajustes, melhorias em seu site, desenvolvimento de novas funcionalidades e soluções que possam contribuir para o crescimento da sua empresa.\n\nEstamos à disposição!\n\nEquipe Grupo THX";
+    $controle = json_decode($p->controle_envios ?? '', true) ?: [];
+    $resultado = [];
+    foreach (['email', 'whatsapp'] as $canal) {
+        if (isset($controle['agradecimento'][$canal])) { continue; }
+        $controle['agradecimento'][$canal] = 'tentativa incerta';
+        Capsule::table('mod_recuperacao_thx')->where('id', $p->id)->update(['controle_envios' => json_encode($controle)]);
+        try {
+            if ($canal === 'email') {
+                $html = nl2br(htmlspecialchars(str_replace('{primeiro_nome}', $cliente->firstname, $msg), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'));
+                $retorno = enviaEmailTHX('', $cliente->id, $assunto, $html, true);
+                if (($retorno['result'] ?? '') !== 'success') { throw new RuntimeException('Envio não confirmado.'); }
+                $controle['agradecimento'][$canal] = 'aceito';
+            } else {
+                $controle['agradecimento'][$canal] = enviaWhatsAppTodosOsContatos($cliente->id, $msg, '', '', '', 2, '', '', '', 1);
+            }
+        } catch (\Throwable $e) {
+            $controle['agradecimento'][$canal] = 'revisão necessária';
+        }
+        Capsule::table('mod_recuperacao_thx')->where('id', $p->id)->update(['controle_envios' => json_encode($controle)]);
+        $resultado[] = $canal.': '.$controle['agradecimento'][$canal];
+    }
+    return implode('; ', $resultado);
+}
+
 function recuperacao_thx_output($vars)
 {
     $hoje = new DateTimeImmutable('today', new DateTimeZone('America/Sao_Paulo'));
@@ -499,6 +538,65 @@ function recuperacao_thx_output($vars)
                     } else {
                         echo '<div class="alert alert-warning">Exclusão permitida somente para propostas de clientes ou hospedagens inexistentes.</div>';
                     }
+                } finally {
+                    flock($lock, LOCK_UN);
+                    fclose($lock);
+                }
+            }
+        }
+    }
+    if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['finalizar_negociacao'])) {
+        if (!is_string($_POST['csrf_recuperacao'] ?? null) || !hash_equals($_SESSION['recuperacao_thx_csrf'], $_POST['csrf_recuperacao']) || ($_POST['confirmar_checklist'] ?? '') !== '1') {
+            echo '<div class="alert alert-warning">Confirme a execução do checklist.</div>';
+        } else {
+            $lock = fopen(sys_get_temp_dir().'/thx-recuperacao-cron.lock', 'c');
+            if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) {
+                echo '<div class="alert alert-warning">Outra execução de recuperação está em andamento.</div>';
+                if ($lock) { fclose($lock); }
+            } else {
+                try {
+                    $p = Capsule::table('mod_recuperacao_thx')->where('id', (int)$_POST['finalizar_negociacao'])->first();
+                    $tipo = $_POST['resultado_negociacao'] ?? '';
+                    if (!$p || !empty($p->concluida_at) || !in_array($p->status, ['criada', 'enviada', 'pix_visualizado', 'paga'], true) || !in_array($tipo, ['recuperar', 'encerrar'], true)) {
+                        throw new RuntimeException('Negociação indisponível ou já concluída.');
+                    }
+                    $agora = new DateTimeImmutable('now', $hoje->getTimezone());
+                    $update = ['concluida_at' => $agora->format('Y-m-d H:i:s'), 'status' => $tipo === 'recuperar' ? 'concluida' : 'encerrada'];
+                    $servico = Capsule::table('tblhosting')->where('id', $p->servico_id)->where('userid', $p->cliente_id)->first(['domainstatus', 'billingcycle', 'nextduedate', 'nextinvoicedate']);
+                    if ($tipo === 'recuperar') {
+                        $entrada = $_POST['data_pagamento'] ?? '';
+                        $data = is_string($entrada) ? DateTimeImmutable::createFromFormat('!Y-m-d', $entrada, $hoje->getTimezone()) : false;
+                        if (!$data || $data->format('Y-m-d') !== $entrada || $data > $hoje || $entrada < substr($p->created_at, 0, 10)) {
+                            throw new RuntimeException('Informe a data real do pagamento.');
+                        }
+                        if (!$servico || $servico->domainstatus !== 'Active') {
+                            throw new RuntimeException('Reative o serviço antes de concluir.');
+                        }
+                        $vencimento = recuperacao_thx_novo_vencimento($data, $servico->billingcycle);
+                        if (!$vencimento || $servico->nextduedate !== $vencimento->format('Y-m-d') || $servico->nextinvoicedate !== $vencimento->format('Y-m-d')) {
+                            throw new RuntimeException('Confira e ajuste o próximo vencimento e a próxima data de faturamento antes de concluir.');
+                        }
+                        $update['pagamento_at'] = !empty($p->pagamento_at) && substr($p->pagamento_at, 0, 10) === $entrada ? $p->pagamento_at : $data->format('Y-m-d H:i:s');
+                    } elseif ($p->status === 'paga' || !empty($p->pagamento_at) || ($servico && !in_array($servico->domainstatus, ['Terminated', 'Cancelled'], true))) {
+                        throw new RuntimeException('Confira o pagamento e finalize o serviço antes de concluir sem sucesso.');
+                    }
+                    foreach (json_decode($p->faturas, true) ?: [] as $f) {
+                        $statusFatura = Capsule::table('tblinvoices')->where('id', (int)$f['id'])->where('userid', $p->cliente_id)->value('status');
+                        if ($statusFatura !== null && $statusFatura !== 'Cancelled') {
+                            throw new RuntimeException('Confira a fatura #'.(int)$f['id'].' antes de concluir.');
+                        }
+                    }
+                    Capsule::table('mod_recuperacao_thx')->where('id', $p->id)->update($update);
+                    echo '<div class="alert alert-success">Negociação #'.(int)$p->id.' finalizada.</div>';
+                    if ($tipo === 'recuperar') {
+                        try {
+                            echo '<div class="alert alert-info">Agradecimento: '.$esc(recuperacao_thx_agradecer($p)).'</div>';
+                        } catch (\Throwable $e) {
+                            echo '<div class="alert alert-warning">Negociação concluída; agradecimento pendente de conferência.</div>';
+                        }
+                    }
+                } catch (\Throwable $e) {
+                    echo '<div class="alert alert-warning">'.$esc(get_class($e) === RuntimeException::class ? $e->getMessage() : 'Falha no processamento; verificar logs.').'</div>';
                 } finally {
                     flock($lock, LOCK_UN);
                     fclose($lock);
@@ -581,7 +679,7 @@ function recuperacao_thx_output($vars)
     if (isset($_GET['checklist'], $_GET['proposta_id'])) {
         $tipo = $_GET['checklist'];
         $p = Capsule::table('mod_recuperacao_thx')->where('id', (int)$_GET['proposta_id'])->first();
-        if ($p && in_array($tipo, ['recuperar', 'encerrar'], true) && in_array($p->status, ['criada', 'enviada', 'pix_visualizado', 'paga'], true)) {
+        if ($p && in_array($tipo, ['recuperar', 'encerrar'], true) && empty($p->concluida_at) && in_array($p->status, ['criada', 'enviada', 'pix_visualizado', 'paga'], true)) {
             $recuperar = $tipo === 'recuperar';
             echo '<div id="checklist-negociacao" class="panel panel-default"><div class="panel-heading"><strong>Checklist — '.($recuperar ? 'Recuperar cliente' : 'Encerrar negociação').' — '.$esc($p->dominio).' (#'.(int)$p->id.')</strong></div><div class="panel-body">';
             echo '<p>Simulação para execução manual. Marcar os itens não altera dados nem confirma pagamentos.</p>';
@@ -592,6 +690,15 @@ function recuperacao_thx_output($vars)
                 echo '<div class="alert alert-warning">'.($bloqueado ? 'Encerramento bloqueado: ' : 'Atenção: ').$esc($bloqueio).'</div>';
             }
             if (!$bloqueado) {
+            $dataPagamento = !empty($p->pagamento_at) ? substr($p->pagamento_at, 0, 10) : $hoje->format('Y-m-d');
+            $servico = Capsule::table('tblhosting')->where('id', $p->servico_id)->where('userid', $p->cliente_id)->first(['billingcycle']);
+            $ciclo = $servico->billingcycle ?? '';
+            $meses = ['Monthly' => 1, 'Quarterly' => 3, 'Semi-Annually' => 6, 'Annually' => 12, 'Biennially' => 24, 'Triennially' => 36];
+            if ($recuperar) {
+                $vencimento = recuperacao_thx_novo_vencimento(new DateTimeImmutable($dataPagamento, $hoje->getTimezone()), $ciclo);
+                echo '<div class="alert alert-info"><label>Data real do pagamento: <input type="date" form="finalizar-checklist" name="data_pagamento" id="recuperacao-data-pagamento" value="'.$esc($dataPagamento).'" max="'.$hoje->format('Y-m-d').'" required></label><br>Ciclo: '.$esc(['Monthly'=>'Mensal','Quarterly'=>'Trimestral','Semi-Annually'=>'Semestral','Annually'=>'Anual','Biennially'=>'Bienal','Triennially'=>'Trienal'][$ciclo] ?? $ciclo).'<br><strong>Próximo vencimento e próxima data de faturamento: <span id="recuperacao-vencimento">'.($vencimento ? $vencimento->format('d/m/Y') : 'Conferir ciclo contratado').'</span></strong></div>';
+                echo '<script>document.getElementById("recuperacao-data-pagamento").addEventListener("change",function(){var a=this.value.split("-").map(Number),m='.(int)($meses[$ciclo] ?? 0).';if(!m||!this.value)return;var d=new Date(a[0],a[1]-1+m,1);d.setDate(Math.min(a[2],new Date(d.getFullYear(),d.getMonth()+1,0).getDate()));document.getElementById("recuperacao-vencimento").textContent=d.toLocaleDateString("pt-BR");});</script>';
+            }
             try {
                 $atual = recuperacao_thx_proposta_atual($p);
                 $item = static function ($texto) { echo '<div class="checkbox"><label><input type="checkbox"> '.$texto.'</label></div>'; };
@@ -618,10 +725,11 @@ function recuperacao_thx_output($vars)
                     $item('Verificar se o cliente possui outros serviços ou domínios ativos ou pendentes. Se não possuir, conferir eventuais pendências financeiras e obrigações de retenção de dados antes de excluir manualmente a conta do cliente no WHMCS. Caso possua, preservar a conta.');
                 }
                 $item('Conferir resultado no WHMCS e registrar a conclusão da negociação.');
-                echo '<p><strong>'.($bloqueado ? 'Prévia somente: não execute o encerramento enquanto houver bloqueios.' : 'Nenhuma ação será executada pelo módulo.').'</strong> Os itens marcados não são gravados. A baixa da negociação ainda não está disponível.</p>';
+                echo '<p>Os itens são executados manualmente. A conclusão registra somente a negociação.</p>';
             } catch (\Throwable $e) {
                 echo '<div class="alert alert-danger">Checklist bloqueado: '.$esc(get_class($e) === RuntimeException::class ? $e->getMessage() : 'Falha na consulta; verificar logs.').'</div>';
             }
+            echo '<form id="finalizar-checklist" method="post"><input type="hidden" name="csrf_recuperacao" value="'.$esc($_SESSION['recuperacao_thx_csrf']).'"><input type="hidden" name="resultado_negociacao" value="'.$esc($tipo).'"><div class="checkbox"><label><input type="checkbox" name="confirmar_checklist" value="1" required> Confirmo que executei todos os procedimentos e conferi '.($recuperar ? 'o recebimento do pagamento' : 'a ausência de pagamento').'.</label></div><button type="submit" class="btn btn-'.($recuperar ? 'success' : 'danger').'" name="finalizar_negociacao" value="'.(int)$p->id.'" onclick="return confirm(&quot;Confirmar conclusão da negociação?&quot;)">Finalizar negociação '.($recuperar ? 'com sucesso' : 'sem sucesso').'</button></form>';
             }
             echo '</div></div>';
         }
@@ -669,7 +777,7 @@ function recuperacao_thx_output($vars)
     }
     $statusServico = ['Active' => 'Ativo', 'Suspended' => 'Suspenso', 'Terminated' => 'Finalizado', 'Cancelled' => 'Cancelado'];
     $statusNegociacao = ['criada' => 'Criada', 'enviada' => 'Enviada', 'pix_visualizado' => 'Pix visualizado',
-        'paga' => 'Paga', 'concluida' => 'Concluída', 'cancelada' => 'Cancelada', 'encerrada' => 'Encerrada'];
+        'paga' => 'Paga', 'concluida' => 'Recuperada com sucesso', 'cancelada' => 'Cancelada', 'encerrada' => 'Encerrada sem sucesso'];
     foreach ($registros as $registro) {
         $s = $registro['servico'];
         $p = $propostas[$s->id] ?? null;
@@ -683,7 +791,7 @@ function recuperacao_thx_output($vars)
         $identificador = $valores = '—';
         $status = 'Sem proposta';
         $acao = '—';
-        if ($clienteExcluido || ($p && $s->domainstatus === 'Indisponível')) {
+        if (($clienteExcluido || ($p && $s->domainstatus === 'Indisponível')) && empty($p->concluida_at)) {
             $identificador = '#'.(int)$p->id.'<br><strong>R'.(int)$p->id.'S'.(int)$p->servico_id.'</strong><br><small>'.$esc($p->created_at).'</small>';
             $status = $clienteExcluido ? '<strong style="color:#dc2626">Cliente excluído</strong><br><small>O cliente não existe mais no WHMCS.</small>' : '<strong style="color:#dc2626">Hospedagem indisponível</strong><br><small>O serviço não existe mais para este cliente.</small>';
             $acao = '<form method="post" action="addonmodules.php?module=recuperacao_thx"><input type="hidden" name="csrf_recuperacao" value="'.$esc($_SESSION['recuperacao_thx_csrf']).'"><button type="submit" class="btn btn-danger btn-xs" name="excluir_proposta" value="'.(int)$p->id.'" onclick="return confirm(&quot;Excluir definitivamente esta proposta?&quot;)">Excluir proposta</button></form>';
@@ -747,16 +855,12 @@ function recuperacao_thx_output($vars)
             $valores = '<small>Total: R$ '.number_format((float)$p->valor + (float)$p->perdao, 2, ',', '.').'</small><br><strong>R$ '.number_format((float)$p->valor, 2, ',', '.').'</strong><br><small>Desconto: R$ '.number_format((float)$p->perdao, 2, ',', '.').'</small>';
             if (($ativa || $p->status === 'paga') && empty($p->concluida_at)) {
                 $urlChecklist = 'addonmodules.php?module=recuperacao_thx&amp;proposta_id='.(int)$p->id.'&amp;checklist=';
-                if ($revisao) {
-                    $acao .= '<br><button type="button" class="btn btn-success btn-xs" style="white-space:normal;margin-top:5px" disabled>Confirmar pagamento</button>';
-                } else {
-                    $acao .= '<br><a class="btn btn-success btn-xs" style="white-space:normal;margin-top:5px" href="'.$urlChecklist.'recuperar#checklist-negociacao">Confirmar pagamento</a>';
-                }
+                $acao .= '<br><a class="btn btn-success btn-xs" style="white-space:normal;margin-top:5px" href="'.$urlChecklist.'recuperar#checklist-negociacao">Confirmar pagamento</a>';
                 $bloqueio = recuperacao_thx_bloqueio_encerramento($p);
                 if ($bloqueio === '' && $revisao) {
                     $bloqueio = 'Proposta com revisão necessária; confira o motivo no status.';
                 }
-                if ($p->status === 'paga' || !empty($p->pagamento_at) || $revisao) {
+                if ($p->status === 'paga' || !empty($p->pagamento_at)) {
                     $acao .= '<br><button type="button" class="btn btn-danger btn-xs" style="white-space:normal;margin-top:5px" disabled>Encerrar por inadimplência</button>';
                 } else {
                     $acao .= '<br><a class="btn btn-danger btn-xs" style="white-space:normal;margin-top:5px" href="'.$urlChecklist.'encerrar#checklist-negociacao">Encerrar por inadimplência</a>';
