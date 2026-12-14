@@ -158,11 +158,11 @@ function getHeaderWhatsApp($dominio, $acao = 'criado', $quantidade = 1)
 }
 
 function getFooterWhatsApp($dominio) {
-    return "Para acessar seu e-mail pelo navegador acesse o o link https://webmail." . $dominio;
+    return "Para acessar seu e-mail pelo navegador acesse o link https://webmail." . $dominio;
 }
 
 function getFooterSimpleWhatsApp($dominio) {
-    return "Para acessar seu e-mail pelo navegador acesse o o link https://webmail." . $dominio;
+    return "Para acessar seu e-mail pelo navegador acesse o link https://webmail." . $dominio;
 }
 
 $idServico = (int)$_GET['id'];
@@ -409,6 +409,7 @@ if($acao == 'limparMensagensLote')
 }
 
 $emails = getEmails($hospedagem, $server);
+$emailsSubdominios = getEmailsSubdominiosCpanel($hospedagem, $server);
 
 echo '
 
@@ -456,7 +457,8 @@ echo '
 
 
 @media (max-width: 767px) {
-    #modalEmails #tabelaEmails {
+    #modalEmails #tabelaEmails,
+    #modalEmails #tabelaEmailsSubdominios {
         display: block;
         max-width: 100%;
         overflow-x: auto;
@@ -498,6 +500,8 @@ echo renderListaEmails(
     $hospedagem,
     $quota
 );
+
+echo renderTabelaLimpezaSubdominios($emailsSubdominios);
 
 echo renderFormularioNovoEmail();
 
@@ -1346,6 +1350,71 @@ function renderTabelaEmails($emails, $hospedagem)
 }
 
 
+function renderTabelaLimpezaSubdominios($dados)
+{
+    if(!empty($dados['erro']))
+    {
+        return '<div class="alert alert-warning" style="margin-top:20px">Não foi possível carregar as contas de e-mail dos subdomínios: '
+            .htmlspecialchars($dados['erro'], ENT_QUOTES, 'UTF-8').'</div>';
+    }
+
+    $contas = isset($dados['contas']) && is_array($dados['contas'])
+        ? $dados['contas']
+        : [];
+
+    if(empty($contas))
+    {
+        return '';
+    }
+
+    ob_start();
+    ?>
+    <div id="areaEmailsSubdominios" style="margin-top:25px">
+        <h4>Contas de e-mail em subdomínios <small>Somente limpeza de mensagens</small></h4>
+        <p class="help-block">Estas contas podem ser selecionadas para limpeza. Criação, alteração de senha e exclusão continuam disponíveis apenas na lista principal.</p>
+
+        <table id="tabelaEmailsSubdominios" class="table table-condensed table-striped">
+            <thead>
+                <tr>
+                    <th width="30"><input type="checkbox" id="selectAllSubdominios" title="Selecionar todos os subdomínios"></th>
+                    <th>E-mail</th>
+                    <th>Cota</th>
+                    <th>Uso</th>
+                </tr>
+            </thead>
+            <tbody>
+                <?php foreach($contas as $conta): ?>
+                    <?php
+                        $email = isset($conta['email']) ? strtolower($conta['email']) : '';
+                        $quota = isset($conta['humandiskquota'])
+                            ? $conta['humandiskquota']
+                            : (isset($conta['diskquota']) ? $conta['diskquota'] : '-');
+                        $uso = isset($conta['humandiskused'])
+                            ? $conta['humandiskused']
+                            : (isset($conta['diskused']) ? $conta['diskused'].' MB' : '-');
+
+                        if($quota === 'None')
+                        {
+                            $quota = '<span style="font-size:25px;line-height:19px">∞</span>';
+                        }
+                    ?>
+                    <tr>
+                        <td>
+                            <input type="checkbox" class="emailCheckboxSubdominioLimpeza" value="<?=htmlspecialchars($email, ENT_QUOTES, 'UTF-8')?>" title="Selecionar para limpeza">
+                        </td>
+                        <td><?=htmlspecialchars($email, ENT_QUOTES, 'UTF-8')?></td>
+                        <td><?=$quota?></td>
+                        <td><?=htmlspecialchars($uso, ENT_QUOTES, 'UTF-8')?></td>
+                    </tr>
+                <?php endforeach; ?>
+            </tbody>
+        </table>
+    </div>
+    <?php
+    return ob_get_clean();
+}
+
+
 function renderFormularioNovoEmail()
 {
     ob_start();
@@ -1629,6 +1698,37 @@ function limparMensagensLote($hospedagem, $server)
         }
     }
 
+    $emailsPendentes = [];
+
+    foreach($emails as $email)
+    {
+        if(!isset($emailsDisponiveis[$email]))
+        {
+            $emailsPendentes[] = $email;
+        }
+    }
+
+    if(!empty($emailsPendentes))
+    {
+        $subdominios = getEmailsSubdominiosCpanel($hospedagem, $server);
+
+        if(!empty($subdominios['erro']))
+        {
+            responderLimpezaEmails([
+                'sucesso' => false,
+                'mensagem' => 'Não foi possível validar as contas de subdomínio: '.$subdominios['erro'].'. Nenhuma mensagem foi excluída.'
+            ]);
+        }
+
+        foreach($subdominios['contas'] as $conta)
+        {
+            if(isset($conta['email']))
+            {
+                $emailsDisponiveis[strtolower($conta['email'])] = true;
+            }
+        }
+    }
+
     foreach($emails as $email)
     {
         if(!isset($emailsDisponiveis[$email]))
@@ -1884,6 +1984,114 @@ function limparMensagensLote($hospedagem, $server)
         'resultados' => $resultados
     ]);
 }
+
+function getEmailsSubdominiosCpanel($hospedagem, $server)
+{
+    $dominioPrincipal = strtolower(trim($hospedagem['domain']));
+    $sufixoSubdominio = '.'.$dominioPrincipal;
+
+    $params = [
+        'cpanel_jsonapi_user'       => strtolower($hospedagem['username']),
+        'cpanel_jsonapi_apiversion' => 3,
+        'cpanel_jsonapi_module'     => 'Email',
+        'cpanel_jsonapi_func'       => 'list_mail_domains'
+    ];
+
+    $resultado = executarAcaoWHM($server, 'cpanel', $params);
+
+    if(!sucessoUapiLimpezaEmails($resultado))
+    {
+        return [
+            'contas' => [],
+            'erro' => erroUapiLimpezaEmails($resultado)
+        ];
+    }
+
+    $dominios = isset($resultado['retorno']['result']['data'])
+        ? $resultado['retorno']['result']['data']
+        : [];
+
+    if(!is_array($dominios))
+    {
+        return [
+            'contas' => [],
+            'erro' => 'A API retornou uma lista de domínios inválida.'
+        ];
+    }
+
+    $emails = [];
+
+    foreach($dominios as $item)
+    {
+        $dominio = is_array($item) && isset($item['domain'])
+            ? strtolower(trim($item['domain']))
+            : (is_string($item) ? strtolower(trim($item)) : '');
+
+        if(
+            $dominio === '' ||
+            $dominio === $dominioPrincipal ||
+            strlen($dominio) <= strlen($sufixoSubdominio) ||
+            substr($dominio, -strlen($sufixoSubdominio)) !== $sufixoSubdominio
+        )
+        {
+            continue;
+        }
+
+        $paramsContas = [
+            'cpanel_jsonapi_user'       => strtolower($hospedagem['username']),
+            'cpanel_jsonapi_apiversion' => 3,
+            'cpanel_jsonapi_module'     => 'Email',
+            'cpanel_jsonapi_func'       => 'list_pops_with_disk',
+            'domain'                    => $dominio,
+            'get_restrictions'          => 1
+        ];
+
+        $consulta = executarAcaoWHM($server, 'cpanel', $paramsContas);
+
+        if(!sucessoUapiLimpezaEmails($consulta))
+        {
+            return [
+                'contas' => array_values($emails),
+                'erro' => $dominio.': '.erroUapiLimpezaEmails($consulta)
+            ];
+        }
+
+        $contas = isset($consulta['retorno']['result']['data'])
+            ? $consulta['retorno']['result']['data']
+            : [];
+
+        if(!is_array($contas))
+        {
+            return [
+                'contas' => array_values($emails),
+                'erro' => 'A API retornou uma lista de contas inválida para '.$dominio.'.'
+            ];
+        }
+
+        foreach($contas as $conta)
+        {
+            if(empty($conta['email']) || strpos($conta['email'], '@') === false)
+            {
+                continue;
+            }
+
+            $email = strtolower(trim($conta['email']));
+            $partes = explode('@', $email);
+
+            if(count($partes) === 2 && $partes[1] === $dominio)
+            {
+                $conta['email'] = $email;
+                $emails[$email] = $conta;
+            }
+        }
+    }
+
+    return [
+        'contas' => array_values($emails),
+        'erro' => null
+    ];
+}
+
 
 function getEmails($hospedagem, $server)
 {
@@ -2426,7 +2634,7 @@ $(document).on('keyup', '#filtroEmail', function() {
 
     var valor = $(this).val().toLowerCase();
 
-    $('#tabelaEmails tbody tr').each(function() {
+    $('#tabelaEmails tbody tr, #tabelaEmailsSubdominios tbody tr').each(function() {
 
         $(this).toggle(
             $(this).text().toLowerCase().indexOf(valor) > -1
@@ -2573,6 +2781,19 @@ $(document).off('change', '#selectAll').on('change', '#selectAll', function() {
     atualizarContador();
 });
 
+$(document).off('change', '#selectAllSubdominios').on('change', '#selectAllSubdominios', function() {
+    $('.emailCheckboxSubdominioLimpeza:visible').prop('checked', $(this).prop('checked'));
+    atualizarContador();
+});
+
+$(document).off('click', '.emailCheckboxSubdominioLimpeza').on('click', '.emailCheckboxSubdominioLimpeza', function() {
+    if(!$(this).prop('checked'))
+    {
+        $('#selectAllSubdominios').prop('checked', false);
+    }
+    atualizarContador();
+});
+
 // Seleção com Shift + Click e Contador
 var lastChecked = null;
 $(document).off('click', '.emailCheckbox').on('click', '.emailCheckbox', function(e) {
@@ -2663,7 +2884,7 @@ $(document).off('click', '#btnExcluirMassa').on('click', '#btnExcluirMassa', fun
 $(document).off('click', '#btnLimparMensagensMassa').on('click', '#btnLimparMensagensMassa', function(){
 
     var btn = $(this);
-    var selecionados = $('.emailCheckbox:checked').map(function(){ return $(this).val(); }).get();
+    var selecionados = $('.emailCheckbox:checked, .emailCheckboxSubdominioLimpeza:checked').map(function(){ return $(this).val(); }).get();
     var dataCorte = $('#dataCorteEmails').val();
 
     if(selecionados.length === 0)
@@ -2733,9 +2954,10 @@ $(document).off('click', '#btnLimparMensagensMassa').on('click', '#btnLimparMens
 });
 
 function atualizarContador() {
-    var n = $('.emailCheckbox:checked').length;
+    var n = $('.emailCheckbox:checked, .emailCheckboxSubdominioLimpeza:checked').length;
     $('#countSelecionados').text(n);
-    if (n === 0) $('#selectAll').prop('checked', false);
+    if ($('.emailCheckbox:checked').length === 0) $('#selectAll').prop('checked', false);
+    if ($('.emailCheckboxSubdominioLimpeza:checked').length === 0) $('#selectAllSubdominios').prop('checked', false);
 }
 
 $(document).off('click', '#btnCopiarLista').on('click', '#btnCopiarLista', function(){
@@ -2750,7 +2972,7 @@ $(document).off('click', '#btnCopiarLista').on('click', '#btnCopiarLista', funct
     });
 
     texto += "\n\n";
-    texto += "🌐 *Para acessar os e-mails @" + dominio + " pelo navegador acesse o o link:* https://webmail." + dominio;
+    texto += "🌐 *Para acessar os e-mails @" + dominio + " pelo navegador acesse o link:* https://webmail." + dominio;
 
     var btn = $(this);
     var originalHtml = btn.html();
@@ -2789,7 +3011,7 @@ $(document).off('click', '#btnCopiarListaSenhas').on('click', '#btnCopiarListaSe
     texto = "📋 *Lista de E-mails @" + dominio + "*\n📋*" + encontrados + " e-mail" + (encontrados !== 1 ? "s" : "") + " com as senhas salvas no sistema*\n\n" + texto
 
     texto += "-------------\n\n";
-    texto += "Para acessar os e-mails @" + dominio + " pelo navegador acesse o o link https://webmail." + dominio + "\n\n";
+    texto += "Para acessar os e-mails @" + dominio + " pelo navegador acesse o link https://webmail." + dominio + "\n\n";
     texto += "Você pode solicitar a alteração das senhas dos e-mails sempre que desejar.\n\n";
     texto += "Caso precise configurar e-mails @" + dominio + " em gerenciadores de e-mail (*outlook*, *livemail*, *gmail*, *hotmail*, etc) ou em outros dispositivos (*celular*, *ipad*, *iphone*, etc) basta solicitar.\n\n";
     texto += "Sempre que precisar que um e-mail seja criado ou excluído é só falar conosco por qualquer um dos canais de atendimento.";
@@ -2819,7 +3041,7 @@ $(document).off('click', '#btnCopiarInstrucoes').on('click', '#btnCopiarInstruco
                 "*Servidor de Saída:* mail." + dominio + "\n" +
                 "*Porta do servidor de Saída:* 587\n\n" +
                 "-------------\n\n" +
-                "Para acessar os e-mails @" + dominio + " pelo navegador acesse o o link https://webmail." + dominio + "\n\n" +
+                "Para acessar os e-mails @" + dominio + " pelo navegador acesse o link https://webmail." + dominio + "\n\n" +
                 "Você pode alterar as senhas dos e-mails sempre que desejar.\n\n" +
                 "Caso precise configurar e-mails @" + dominio + " em gerenciadores de e-mail (*outlook*, *livemail*, *gmail*, *hotmail*, etc) ou em outros dispositivos (*celular*, *ipad*, *iphone*, etc) basta solicitar.\n\n" +
                 "Sempre que precisar que um e-mail seja criado ou excluído é só falar conosco por qualquer um dos canais de atendimento.";
