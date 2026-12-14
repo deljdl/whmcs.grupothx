@@ -14,6 +14,18 @@ function isAdmin(array $vars): bool
     return $admin > 0 && (!isset($vars['adminid']) || (int)$vars['adminid'] === $admin);
 }
 
+function adminToken(): string
+{
+    $token = function_exists('generate_token') ? \generate_token('plain') : '';
+    return is_string($token) ? $token : '';
+}
+
+function validAdminToken($supplied): bool
+{
+    $token = adminToken();
+    return $token !== '' && is_string($supplied) && hash_equals($token,$supplied);
+}
+
 function invoice(int $id): object
 {
     $invoice = Capsule::table('tblinvoices')->where('id', $id)->first();
@@ -335,10 +347,9 @@ function respond(array $vars): void
         }
         $id = filter_var(($op === 'pdf' ? $_GET : $_POST)['invoice_id'] ?? '',FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
         if (!$id) throw new \DomainException('Identificador de fatura inválido.');
-        if ($op !== 'pdf' && (empty($_SESSION['thx_nfse_csrf']) || !is_string($_POST['thx_csrf'] ?? null)
-            || !hash_equals($_SESSION['thx_nfse_csrf'],$_POST['thx_csrf']))) {
+        if ($op !== 'pdf' && !validAdminToken($_POST['token'] ?? null)) {
             http_response_code(403);
-            throw new \DomainException('Sessão expirada. Reabra o modal da fatura.');
+            throw new \DomainException('A validação de segurança do WHMCS não conferiu. Atualize a fatura e reabra o modal.');
         }
         $invoice = invoice($id);
         $dir = directory($op !== 'pdf');
@@ -375,7 +386,6 @@ function panel(array $vars,int $id): string
     } catch (\Throwable $e) {
         error_log('THX NFS-e homologação: falha ao carregar o histórico.');
     }
-    $_SESSION['thx_nfse_csrf'] ??= bin2hex(random_bytes(32));
     $esc = static fn(string $v): string => htmlspecialchars($v,ENT_QUOTES,'UTF-8');
     $status = $esc($row->fiscal_status ?? 'não emitida');
     $ref = $esc($row->reference ?? '');
@@ -396,7 +406,7 @@ function panel(array $vars,int $id): string
     $query['thx_nfse_api'] = 'pdf';
     $query['invoice_id'] = $id;
     $pdfLink = $esc($route.'?'.http_build_query($query));
-    $csrf = $esc($_SESSION['thx_nfse_csrf']);
+    $csrf = $esc(adminToken());
     return <<<HTML
 <div class="col-md-12" style="margin:0 0 15px">
   <div class="alert alert-info thx-nfse-homolog" data-invoice="$id" data-csrf="$csrf" data-status="$status" data-reference="$ref">

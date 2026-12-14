@@ -38,6 +38,7 @@ add_hook('AdminAreaHeaderOutput', 1, function($vars)
 
         if(! empty($_GET['checarnota']))
         {
+            header('Cache-Control: no-store');
             $idFaturaParaEnvio = $_GET['checarnota'];
             $arquivoName = md5(NOTAS_TOKEN.$idFaturaParaEnvio).'.pdf';
             $pathSavedPdfNota = ROOT_WHMCS.'/thx/notasfiscais/'.$arquivoName;
@@ -448,7 +449,7 @@ no valor de *R$ {$dadosCliente[0]->total}* já foi emitida e enviada aqui e *em 
                             let url = new URL(window.location.href);
                             url.searchParams.set('checarnota', id);
 
-                            $.get(url.toString(), function(data) {
+                            $.ajax({url:url.toString(),cache:false}).done(function(data) {
                                 $('#notajaenviada').html(data);
 
                                 document.getElementById("sendnotafiscal").setAttribute("method", "POST");
@@ -487,7 +488,7 @@ no valor de *R$ {$dadosCliente[0]->total}* já foi emitida e enviada aqui e *em 
                             url.searchParams.set('thx_nfse_api',action);
                             $.ajax({
                                 url:url.toString(),type:'POST',dataType:'json',
-                                data:{invoice_id:panel.attr('data-invoice'),thx_csrf:panel.attr('data-csrf'),
+                                data:{invoice_id:panel.attr('data-invoice'),token:panel.attr('data-csrf'),
                                       reference:ref,reissue:reissue?'1':'0',
                                       motivo:panel.find('.thx-nfse-reason').val(),justificativa:panel.find('.thx-nfse-text').val()}
                             }).done(function(data) {
