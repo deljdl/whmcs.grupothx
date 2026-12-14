@@ -8,37 +8,37 @@ use WHMCS\Database\Capsule;
 const TABLE = 'mod_thx_nfse_homolog';
 const ENDPOINT = 'https://nfse.grupothx.com.br/api.php';
 
-function config(array $vars): ?array
+function isAdmin(array $vars): bool
 {
-    $cfg = defined('THX_NFSE_HOMOLOGACAO') ? constant('THX_NFSE_HOMOLOGACAO') : null;
-    if (!is_array($cfg) || (int)($vars['adminid'] ?? 0) < 1
-        || (int)$vars['adminid'] !== (int)($cfg['admin_id'] ?? 0)
-        || (int)$vars['adminid'] !== (int)($_SESSION['adminid'] ?? 0)
-        || (int)($cfg['client_id'] ?? 0) < 1) {
-        return null;
-    }
-    return $cfg;
+    $admin = (int)($_SESSION['adminid'] ?? 0);
+    return $admin > 0 && (!isset($vars['adminid']) || (int)$vars['adminid'] === $admin);
 }
 
-function invoice(int $id, array $cfg): object
+function invoice(int $id): object
 {
-    $invoice = Capsule::table('tblinvoices')->where('id', $id)->where('userid', (int)$cfg['client_id'])->first();
-    if (!$invoice) throw new \DomainException('Esta fatura não pertence ao cliente de homologação configurado.');
+    $invoice = Capsule::table('tblinvoices')->where('id', $id)->first();
+    if (!$invoice) throw new \DomainException('Fatura não encontrada.');
     return $invoice;
 }
 
-function directory(array $cfg): string
+function directory(bool $create = false): string
 {
-    $dir = realpath((string)($cfg['pdf_dir'] ?? ''));
-    $root = realpath(ROOT_WHMCS);
-    $web = realpath((string)($_SERVER['DOCUMENT_ROOT'] ?? ''));
     if (!function_exists('curl_init') || !function_exists('mb_strlen')) {
         throw new \DomainException('Habilite cURL e mbstring no PHP do WHMCS.');
     }
-    if (!$dir || !$root || !$web || !is_dir($dir) || !is_writable($dir)
-        || $dir === $root || $dir === $web || strpos($dir, $root.'/') === 0 || strpos($dir, $web.'/') === 0
+    $root = realpath(ROOT_WHMCS);
+    $web = !empty($_SERVER['DOCUMENT_ROOT']) ? realpath((string)$_SERVER['DOCUMENT_ROOT']) : false;
+    if (!$root || !$web || dirname($web) === $web) {
+        throw new \DomainException('Não foi possível identificar a raiz web para guardar o PDF de teste.');
+    }
+    $path = dirname($web).'/.whmcs-nfse-homologacao-'.substr(hash('sha256',$root),0,12);
+    $outside = static fn(string $dir): bool => $dir !== $root && $dir !== $web
+        && strpos($dir,$root.'/') !== 0 && strpos($dir,$web.'/') !== 0;
+    if ($create && $outside($path) && !file_exists($path) && !is_link($path)) @mkdir($path,0700);
+    $dir = realpath($path);
+    if (!$dir || !$outside($dir) || is_link($path) || !is_dir($dir) || !is_writable($dir)
         || (fileperms($dir) & 0077) !== 0) {
-        throw new \DomainException('Configure um diretório privado e gravável (0700) fora da raiz web para os PDFs de teste.');
+        throw new \DomainException('O PHP do WHMCS não conseguiu acessar a pasta privada dos PDFs de teste.');
     }
     return $dir;
 }
@@ -323,12 +323,11 @@ function respond(array $vars): void
 {
     $op = $_GET['thx_nfse_api'] ?? '';
     if (!is_string($op) || !in_array($op,['emitir','cancelar','pdf'],true)) return;
-    $cfg = config($vars);
     header('Cache-Control: no-store');
     header('X-Content-Type-Options: nosniff');
     header('Content-Type: application/json; charset=UTF-8');
     try {
-        if (!$cfg) { http_response_code(403); throw new \DomainException('Homologação não habilitada para este administrador.'); }
+        if (!isAdmin($vars)) { http_response_code(403); throw new \DomainException('Acesso restrito ao painel do WHMCS.'); }
         $verb = $_SERVER['REQUEST_METHOD'] ?? '';
         if (($op === 'pdf' && $verb !== 'GET') || ($op !== 'pdf' && $verb !== 'POST')) {
             http_response_code(405);
@@ -341,8 +340,8 @@ function respond(array $vars): void
             http_response_code(403);
             throw new \DomainException('Sessão expirada. Reabra o modal da fatura.');
         }
-        $invoice = invoice($id,$cfg);
-        $dir = directory($cfg);
+        $invoice = invoice($id);
+        $dir = directory($op !== 'pdf');
         if ($op === 'pdf') {
             $row = lookup($id);
             if (!$row || $row->cancel_payload || !in_array($row->fiscal_status,['autorizada','cancelada'],true)
@@ -369,25 +368,26 @@ function respond(array $vars): void
 
 function panel(array $vars,int $id): string
 {
-    $cfg = config($vars);
-    if (!$cfg || !$id) return '';
+    if (!isAdmin($vars) || $id < 1) return '';
+    $row = null;
     try {
-        invoice($id,$cfg);
-        $dir = directory($cfg);
         $row = lookup($id);
-    } catch (\DomainException $e) {
-        return '';
     } catch (\Throwable $e) {
-        error_log('THX NFS-e homologação: falha ao carregar o painel.');
-        return '';
+        error_log('THX NFS-e homologação: falha ao carregar o histórico.');
     }
     $_SESSION['thx_nfse_csrf'] ??= bin2hex(random_bytes(32));
     $esc = static fn(string $v): string => htmlspecialchars($v,ENT_QUOTES,'UTF-8');
     $status = $esc($row->fiscal_status ?? 'não emitida');
     $ref = $esc($row->reference ?? '');
     $cancelDisabled = in_array($status,['autorizada','cancelada','cancelamento_pendente'],true) ? '' : ' disabled';
-    $pdf = $row && !$row->cancel_payload && in_array($status,['autorizada','cancelada'],true)
-        && is_file(pdfPath($dir,$ref,$status));
+    $pdf = false;
+    if ($row && !$row->cancel_payload && in_array($status,['autorizada','cancelada'],true)) {
+        try {
+            $pdf = is_file(pdfPath(directory(),$ref,$status));
+        } catch (\DomainException $e) {
+            // A pasta só é criada na primeira ação. A falta do PDF não oculta os botões.
+        }
+    }
     $hidden = $pdf ? '' : ' hidden';
     $route = parse_url($_SERVER['REQUEST_URI'] ?? '',PHP_URL_PATH) ?: '';
     if (strpos($route,'/') !== 0 || strpos($route,'//') === 0) $route = '';
