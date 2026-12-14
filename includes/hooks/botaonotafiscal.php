@@ -2,16 +2,24 @@
 
 use WHMCS\Database\Capsule;
 
-// Atenda as ações da API antes de o WHMCS renderizar o HTML do admin.
-add_hook('AdminAreaPage', 1, function($vars) {
+// Usa o index.php existente do admin, que já recebe POST dos widgets do WHMCS.
+$thxNfseAdminRequest = static function ($vars) {
     if (!isset($_GET['thx_nfse_api'])) return;
     $page = pathinfo((string)($vars['filename'] ?? ''),PATHINFO_FILENAME);
-    if (!in_array($page,['invoices','clientsinvoices'],true)
-        && ($vars['pageicon'] ?? '') !== 'invoices'
-        && !preg_match('~/billing/invoice/[0-9]+/?~',$_SERVER['REQUEST_URI'] ?? '')) return;
-    require_once ROOT_WHMCS.'/thx/nfse-homologacao.php';
-    \THX\NfseHomolog\respond($vars);
-});
+    $script = basename((string)($_SERVER['SCRIPT_NAME'] ?? ''));
+    if ($page !== 'index' && $script !== 'index.php') return;
+    $admin = (new \WHMCS\Authentication\CurrentUser())->admin();
+    if (!$admin || !$admin->hasPermission('Manage Invoices')) {
+        http_response_code(403);
+        header('Content-Type: application/json; charset=UTF-8');
+        echo '{"message":"Ação restrita ao administrador do WHMCS com permissão de gerenciar faturas."}';
+        exit;
+    }
+    require_once dirname(__DIR__,2).'/tarifasTHX.php';
+    ThxNfseHomologacao::respond($vars);
+};
+add_hook('AdminAreaPage',1,$thxNfseAdminRequest);
+add_hook('AdminAreaHeaderOutput',0,$thxNfseAdminRequest);
 
 add_hook('AdminAreaHeaderOutput', 1, function($vars)
 {
@@ -35,8 +43,6 @@ add_hook('AdminAreaHeaderOutput', 1, function($vars)
     {
         ## chamada segura cli e http do tarifasTHX
         require_once(dirname(dirname(__DIR__)) . '/tarifasTHX.php');
-        require_once ROOT_WHMCS.'/thx/nfse-homologacao.php';
-        \THX\NfseHomolog\respond($vars);
 
         function urlAtual()
         {
@@ -74,9 +80,9 @@ add_hook('AdminAreaHeaderOutput', 1, function($vars)
                     '.botaoNFSE($_GET['checarnota']).'<br /><br />
 
                 </div>
-            </div>'.\THX\NfseHomolog\panel($vars,(int)$idFaturaParaEnvio);
+            </div>'.ThxNfseHomologacao::panel($vars,(int)$idFaturaParaEnvio);
 
-            if (is_file($pathSavedPdfNota) && \THX\NfseHomolog\legacyTestPdf((int)$idFaturaParaEnvio))
+            if (is_file($pathSavedPdfNota) && ThxNfseHomologacao::legacyTestPdf((int)$idFaturaParaEnvio))
             {
                 // Um PDF de homologação usa o nome legado, mas nunca deve ser reenviado para o cliente.
                 die('<div class="row"><div class="col-md-12"><p class="alert alert-success">PDF de homologação disponível. Nenhum envio ao cliente foi feito.</p></div>'.$blocoGerarNota.'</div>');
@@ -500,8 +506,7 @@ no valor de *R$ {$dadosCliente[0]->total}* já foi emitida e enviada aqui e *em 
                                 .append('<i class="fas fa-spinner fa-spin" aria-hidden="true"></i>')
                                 .append(document.createTextNode(' Aguarde…'));
                             result.text('Consultando a API de homologação…');
-                            const url = new URL(window.location.href);
-                            ['checarnota','reenviar','verificar_nota','thx_nfse_api'].forEach(key => url.searchParams.delete(key));
+                            const url = new URL(panel.attr('data-endpoint'),window.location.origin);
                             url.searchParams.set('thx_nfse_api',action);
                             $.ajax({
                                 url:url.toString(),type:'POST',dataType:'json',
