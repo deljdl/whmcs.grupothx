@@ -429,6 +429,27 @@ echo '
 #tabelaEmails tbody tr:hover { border-left: solid #2e6da4 5px; border-right: solid #2e6da4 5px; }
 #textoWhatsApp { height: 1px;overflow: hidden; width: 1px; }
 
+.acoes-massa-emails {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.acoes-massa-emails .limpeza-mensagens-controles {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: nowrap;
+    gap: 5px;
+    white-space: nowrap;
+}
+
+.acoes-massa-emails .limpeza-mensagens-controles label {
+    margin: 0;
+    font-weight: normal;
+}
+
+
 @media (max-width: 767px) {
     #modalEmails #tabelaEmails {
         display: block;
@@ -1103,14 +1124,17 @@ function renderListaEmails($emailsValidos, $countEmails, $percentual, $hospedage
 
         <div class="row" style="margin-top:15px; margin-bottom: 10px;">
             <div class="col-md-12">
-                <div class="well well-sm" style="margin-bottom:0">
-                    <span style="margin-right:10px"><b>Ações em massa:</b> (<span id="countSelecionados">0</span> selecionados)</span>
-                    
+                <div class="well well-sm acoes-massa-emails" style="margin-bottom:0">
+                    <span><b>Ações em massa:</b> (<span id="countSelecionados">0</span> selecionados)</span>
+
                     <button class="btn btn-sm btn-primary" id="btnAlterarSenhaMassa">Alterar Senhas</button>
                     <button class="btn btn-sm btn-danger" id="btnExcluirMassa">Excluir Selecionados</button>
-                    <label style="font-weight:normal;margin:0 5px 0 10px">Mensagens anteriores a:</label>
-                    <input type="date" id="dataCorteEmails" class="form-control input-sm" style="display:inline-block;width:auto;vertical-align:middle">
-                    <button class="btn btn-sm btn-warning" id="btnLimparMensagensMassa"><i class="fa fa-eraser"></i> Limpar mensagens</button>
+
+                    <div class="limpeza-mensagens-controles">
+                        <label for="dataCorteEmails">Mensagens anteriores a:</label>
+                        <input type="date" id="dataCorteEmails" class="form-control input-sm" style="width:auto">
+                        <button class="btn btn-sm btn-warning" id="btnLimparMensagensMassa"><i class="fa fa-eraser"></i> Limpar mensagens</button>
+                    </div>
                 </div>
             </div>
         </div>
