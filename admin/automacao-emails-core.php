@@ -398,6 +398,11 @@ if($acao == 'excluirEmailLote')
     exit;
 }
 
+if($acao == 'listarPastasLimpezaEmail' || $acao == 'executarLimpezaEmail')
+{
+    processarLimpezaEmail($hospedagem, $server, $acao);
+}
+
 $emails = getEmails($hospedagem, $server);
 
 echo '
@@ -446,6 +451,7 @@ echo '
 
 </style>
 <div id="resultadoEmails" onclick="copyThisContents(this)"></div>
+<div id="areaLimpeza"></div>
 <div id="areaWhatsApp"></div>';
 
 debugEmails('SERVER', $server);
@@ -469,6 +475,173 @@ echo renderListaEmails(
 );
 
 echo renderFormularioNovoEmail();
+
+
+function responderLimpezaEmail($dados)
+{
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode($dados, JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
+function uapiLimpezaEmailOk($resultado)
+{
+    if(isset($resultado['error_msg']) || !isset($resultado['retorno']))
+    {
+        return false;
+    }
+
+    $retorno = $resultado['retorno'];
+
+    if(isset($retorno['result']['status']))
+    {
+        return (int)$retorno['result']['status'] === 1;
+    }
+
+    return isset($retorno['metadata']['result'])
+        && (int)$retorno['metadata']['result'] === 1;
+}
+
+function processarLimpezaEmail($hospedagem, $server, $acao)
+{
+    $email = isset($_POST['email']) ? trim($_POST['email']) : '';
+
+    if(!filter_var($email, FILTER_VALIDATE_EMAIL))
+    {
+        responderLimpezaEmail(['sucesso' => false, 'mensagem' => 'Endereço de e-mail inválido.']);
+    }
+
+    $contas = getEmailsCpanel($hospedagem, $server);
+    $listaContas = isset($contas['retorno']['result']['data'])
+        ? $contas['retorno']['result']['data']
+        : [];
+
+    $contaEncontrada = false;
+
+    if(!isset($contas['error_msg']) && is_array($listaContas))
+    {
+        foreach($listaContas as $conta)
+        {
+            if(isset($conta['email']) && strtolower($conta['email']) === strtolower($email))
+            {
+                $contaEncontrada = true;
+                break;
+            }
+        }
+    }
+
+    if(!$contaEncontrada)
+    {
+        responderLimpezaEmail(['sucesso' => false, 'mensagem' => 'A conta de e-mail não pertence a esta hospedagem ou não pôde ser consultada.']);
+    }
+
+    $params = [
+        'cpanel_jsonapi_user'       => strtolower($hospedagem['username']),
+        'cpanel_jsonapi_apiversion' => 3,
+        'cpanel_jsonapi_module'     => 'Mailboxes',
+        'cpanel_jsonapi_func'       => 'get_mailbox_status_list',
+        'account'                   => $email
+    ];
+
+    $consulta = executarAcaoWHM($server, 'cpanel', $params);
+
+    if(!uapiLimpezaEmailOk($consulta) || !isset($consulta['retorno']['result']['data']) || !is_array($consulta['retorno']['result']['data']))
+    {
+        $erro = isset($consulta['retorno']['result']['errors'][0]) && is_string($consulta['retorno']['result']['errors'][0])
+            ? $consulta['retorno']['result']['errors'][0]
+            : 'Não foi possível consultar as pastas desta caixa de e-mail.';
+
+        responderLimpezaEmail(['sucesso' => false, 'mensagem' => $erro]);
+    }
+
+    $pastas = $consulta['retorno']['result']['data'];
+
+    if($acao == 'listarPastasLimpezaEmail')
+    {
+        $lista = [];
+
+        foreach($pastas as $pasta)
+        {
+            if(!is_array($pasta) || empty($pasta['guid']) || !isset($pasta['mailbox']))
+            {
+                continue;
+            }
+
+            $lista[] = [
+                'guid' => (string)$pasta['guid'],
+                'mailbox' => (string)$pasta['mailbox'],
+                'messages' => isset($pasta['messages']) ? (int)$pasta['messages'] : 0,
+                'vsize' => isset($pasta['vsize']) ? (int)$pasta['vsize'] : 0
+            ];
+        }
+
+        responderLimpezaEmail(['sucesso' => true, 'pastas' => $lista]);
+    }
+
+    $dias = isset($_POST['dias']) ? (int)$_POST['dias'] : 0;
+    $selecionadas = isset($_POST['pastas']) && is_array($_POST['pastas'])
+        ? array_values(array_unique(array_filter($_POST['pastas'], 'is_string')))
+        : [];
+
+    if($dias < 1 || $dias > 3650 || empty($selecionadas))
+    {
+        responderLimpezaEmail(['sucesso' => false, 'mensagem' => 'Selecione ao menos uma pasta e informe um período entre 1 e 3650 dias.']);
+    }
+
+    $disponiveis = [];
+
+    foreach($pastas as $pasta)
+    {
+        if(is_array($pasta) && isset($pasta['guid'], $pasta['mailbox']))
+        {
+            $disponiveis[(string)$pasta['guid']] = (string)$pasta['mailbox'];
+        }
+    }
+
+    foreach($selecionadas as $guid)
+    {
+        if(!isset($disponiveis[$guid]))
+        {
+            responderLimpezaEmail(['sucesso' => false, 'mensagem' => 'Uma pasta selecionada não pertence a esta caixa. Atualize a lista e tente novamente.']);
+        }
+    }
+
+    $resultados = [];
+    $totalSucesso = 0;
+
+    foreach($selecionadas as $guid)
+    {
+        $params['cpanel_jsonapi_func'] = 'expunge_messages_for_mailbox_guid';
+        $params['mailbox_guid'] = $guid;
+        $params['query'] = 'sentbefore '.$dias.'d';
+
+        $resultado = executarAcaoWHM($server, 'cpanel', $params);
+        $sucesso = uapiLimpezaEmailOk($resultado);
+
+        if($sucesso)
+        {
+            $totalSucesso++;
+        }
+
+        $erro = isset($resultado['retorno']['result']['errors'][0]) && is_string($resultado['retorno']['result']['errors'][0])
+            ? $resultado['retorno']['result']['errors'][0]
+            : 'O cPanel não confirmou a exclusão.';
+
+        $resultados[] = [
+            'pasta' => $disponiveis[$guid],
+            'sucesso' => $sucesso,
+            'mensagem' => $sucesso ? 'Operação confirmada pelo cPanel.' : $erro
+        ];
+    }
+
+    responderLimpezaEmail([
+        'sucesso' => $totalSucesso === count($selecionadas),
+        'mensagem' => $totalSucesso === count($selecionadas)
+            ? 'Limpeza concluída.'
+            : 'A limpeza foi concluída parcialmente. Confira o resultado de cada pasta.',
+        'resultados' => $resultados
+    ]);
+}
 
 function testarEnvio($hospedagem, $server)
 {
@@ -1281,6 +1454,15 @@ function renderTabelaEmails($emails, $hospedagem)
                         title="Testar envio"
                     >
                         <i class="fa fa-paper-plane"></i>
+                    </button>
+
+                    <button
+                        type="button"
+                        class="btn btn-xs btn-warning btnLimparMensagens"
+                        data-email="<?=htmlspecialchars($email['email'], ENT_QUOTES, 'UTF-8')?>"
+                        title="Limpar mensagens antigas"
+                    >
+                        <i class="fa fa-eraser"></i>
                     </button>
 
                     <?php // if($foiCriadoPeloScript): ?>
@@ -2150,6 +2332,137 @@ $(document).off('click', '.excluirEmail').on('click', '.excluirEmail', function(
         'json'
     );
 });
+
+
+function escapeHtmlLimpezaEmail(valor)
+{
+    return $('<div>').text(valor == null ? '' : String(valor)).html();
+}
+
+$(document).off('click', '.btnLimparMensagens').on('click', '.btnLimparMensagens', function(){
+
+    var email = $(this).data('email');
+
+    $('#areaLimpeza').html('<div class="alert alert-info">Consultando pastas da caixa de e-mail...</div>');
+
+    $.post(
+        'automacao-emails-core.php?id=<?=$idServico?>',
+        { acao: 'listarPastasLimpezaEmail', email: email },
+        function(retorno){
+
+            if(!retorno.sucesso)
+            {
+                $('#areaLimpeza').html('<div class="alert alert-danger">' + escapeHtmlLimpezaEmail(retorno.mensagem) + '</div>');
+                return;
+            }
+
+            var html = '<div class="panel panel-default" style="margin-top:15px">';
+            html += '<div class="panel-heading"><b>Limpar mensagens: ' + escapeHtmlLimpezaEmail(email) + '</b>';
+            html += '<button type="button" class="close btnFecharLimpeza" aria-label="Fechar">&times;</button></div>';
+            html += '<div class="panel-body">';
+            html += '<p>Selecione as pastas e a antiguidade das mensagens que deseja excluir.</p>';
+
+            if(!retorno.pastas || !retorno.pastas.length)
+            {
+                html += '<div class="alert alert-warning">Nenhuma pasta encontrada.</div>';
+            }
+            else
+            {
+                html += '<div style="max-height:220px;overflow:auto;margin-bottom:15px">';
+
+                $.each(retorno.pastas, function(i, pasta){
+
+                    var mensagens = parseInt(pasta.messages, 10) || 0;
+                    var tamanho = ((parseInt(pasta.vsize, 10) || 0) / 1048576).toFixed(2).replace('.', ',');
+                    var desabilitado = mensagens > 0 ? '' : 'disabled';
+
+                    html += '<label style="display:block;font-weight:normal;margin:5px 0">';
+                    html += '<input type="checkbox" class="pastaLimpeza" value="' + escapeHtmlLimpezaEmail(pasta.guid) + '" ' + desabilitado + '> ';
+                    html += '<b>' + escapeHtmlLimpezaEmail(pasta.mailbox) + '</b> ';
+                    html += '<small>(' + mensagens + ' mensagens, ' + tamanho + ' MB)</small></label>';
+                });
+
+                html += '</div>';
+            }
+
+            html += '<div class="form-inline" style="margin-bottom:15px">Excluir mensagens enviadas há mais de ';
+            html += '<input type="number" id="diasLimpezaEmail" class="form-control input-sm" value="90" min="1" max="3650" style="width:85px"> dias.</div>';
+            html += '<div class="alert alert-warning"><b>Atenção:</b> a exclusão é permanente e não envia as mensagens para a Lixeira.</div>';
+            html += '<button type="button" class="btn btn-danger" id="btnExecutarLimpeza" data-email="' + escapeHtmlLimpezaEmail(email) + '" ' + ((!retorno.pastas || !retorno.pastas.length) ? 'disabled' : '') + '>Excluir mensagens antigas</button> ';
+            html += '<button type="button" class="btn btn-default btnFecharLimpeza">Cancelar</button>';
+            html += '</div></div>';
+
+            $('#areaLimpeza').html(html);
+        },
+        'json'
+    ).fail(function(xhr){
+        $('#areaLimpeza').html('<div class="alert alert-danger">Falha ao consultar as pastas.<pre>' + escapeHtmlLimpezaEmail(xhr.responseText) + '</pre></div>');
+    });
+
+});
+
+$(document).off('click', '#btnExecutarLimpeza').on('click', '#btnExecutarLimpeza', function(){
+
+    var botao = $(this);
+    var email = botao.data('email');
+    var dias = parseInt($('#diasLimpezaEmail').val(), 10);
+    var pastas = $('.pastaLimpeza:checked').map(function(){ return $(this).val(); }).get();
+
+    if(!pastas.length)
+    {
+        alert('Selecione ao menos uma pasta.');
+        return;
+    }
+
+    if(!dias || dias < 1 || dias > 3650)
+    {
+        alert('Informe um período entre 1 e 3650 dias.');
+        return;
+    }
+
+    if(!confirm('Excluir permanentemente as mensagens enviadas há mais de ' + dias + ' dias de ' + pastas.length + ' pastas da conta ' + email + '?'))
+    {
+        return;
+    }
+
+    botao.prop('disabled', true).text('Limpando...');
+
+    $.post(
+        'automacao-emails-core.php?id=<?=$idServico?>',
+        { acao: 'executarLimpezaEmail', email: email, dias: dias, pastas: pastas },
+        function(retorno){
+
+            var html = '<div class="alert alert-' + (retorno.sucesso ? 'success' : 'warning') + '">';
+            html += '<b>' + escapeHtmlLimpezaEmail(retorno.mensagem) + '</b>';
+
+            if(retorno.resultados && retorno.resultados.length)
+            {
+                html += '<ul style="margin:10px 0 0">';
+                $.each(retorno.resultados, function(i, item){
+                    html += '<li>' + escapeHtmlLimpezaEmail(item.pasta) + ': ' + escapeHtmlLimpezaEmail(item.mensagem) + '</li>';
+                });
+                html += '</ul>';
+            }
+
+            html += '</div><button type="button" class="btn btn-default btn-sm btnFecharLimpeza">Fechar</button>';
+            $('#areaLimpeza').html(html);
+
+            if(retorno.sucesso)
+            {
+                $('#btnRefreshLista').trigger('click');
+            }
+        },
+        'json'
+    ).fail(function(xhr){
+        $('#areaLimpeza').html('<div class="alert alert-danger">Falha ao executar a limpeza.<pre>' + escapeHtmlLimpezaEmail(xhr.responseText) + '</pre></div>');
+    });
+
+});
+
+$(document).off('click', '.btnFecharLimpeza').on('click', '.btnFecharLimpeza', function(){
+    $('#areaLimpeza').empty();
+});
+
 
 // Selecionar Todos
 $(document).off('change', '#selectAll').on('change', '#selectAll', function() {
