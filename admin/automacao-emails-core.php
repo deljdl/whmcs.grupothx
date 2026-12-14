@@ -398,6 +398,11 @@ if($acao == 'excluirEmailLote')
     exit;
 }
 
+if($acao == 'limparMensagensLote')
+{
+    limparMensagensLote($hospedagem, $server);
+}
+
 $emails = getEmails($hospedagem, $server);
 
 echo '
@@ -1103,6 +1108,9 @@ function renderListaEmails($emailsValidos, $countEmails, $percentual, $hospedage
                     
                     <button class="btn btn-sm btn-primary" id="btnAlterarSenhaMassa">Alterar Senhas</button>
                     <button class="btn btn-sm btn-danger" id="btnExcluirMassa">Excluir Selecionados</button>
+                    <label style="font-weight:normal;margin:0 5px 0 10px">Mensagens anteriores a:</label>
+                    <input type="date" id="dataCorteEmails" class="form-control input-sm" style="display:inline-block;width:auto;vertical-align:middle">
+                    <button class="btn btn-sm btn-warning" id="btnLimparMensagensMassa"><i class="fa fa-eraser"></i> Limpar mensagens</button>
                 </div>
             </div>
         </div>
@@ -1468,6 +1476,216 @@ function filtrarEmails($emails, $hospedagem)
 }
 
 
+
+
+function responderLimpezaEmails($dados)
+{
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode($dados, JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
+function sucessoUapiLimpezaEmails($resultado)
+{
+    if(isset($resultado['error_msg']) || !isset($resultado['retorno']))
+    {
+        return false;
+    }
+
+    $retorno = $resultado['retorno'];
+
+    if(isset($retorno['result']['status']))
+    {
+        return (int)$retorno['result']['status'] === 1;
+    }
+
+    return isset($retorno['metadata']['result'])
+        && (int)$retorno['metadata']['result'] === 1;
+}
+
+function erroUapiLimpezaEmails($resultado)
+{
+    if(isset($resultado['error_msg']))
+    {
+        return $resultado['error_msg'];
+    }
+
+    $retorno = isset($resultado['retorno']) ? $resultado['retorno'] : [];
+
+    if(isset($retorno['result']['errors'][0]) && is_string($retorno['result']['errors'][0]))
+    {
+        return $retorno['result']['errors'][0];
+    }
+
+    if(isset($retorno['metadata']['reason']) && is_string($retorno['metadata']['reason']))
+    {
+        return $retorno['metadata']['reason'];
+    }
+
+    return 'O cPanel não confirmou a operação.';
+}
+
+function limparMensagensLote($hospedagem, $server)
+{
+    $emailsRecebidos = isset($_POST['emails']) && is_array($_POST['emails'])
+        ? $_POST['emails']
+        : [];
+
+    $dataCorte = isset($_POST['dataCorte']) ? trim($_POST['dataCorte']) : '';
+    $data = DateTime::createFromFormat('!Y-m-d', $dataCorte);
+
+    if(!$data || $data->format('Y-m-d') !== $dataCorte)
+    {
+        responderLimpezaEmails([
+            'sucesso' => false,
+            'mensagem' => 'Informe uma data de corte válida.'
+        ]);
+    }
+
+    $emails = [];
+
+    foreach($emailsRecebidos as $email)
+    {
+        if(is_string($email) && filter_var(trim($email), FILTER_VALIDATE_EMAIL))
+        {
+            $emails[] = strtolower(trim($email));
+        }
+    }
+
+    $emails = array_values(array_unique($emails));
+
+    if(empty($emails))
+    {
+        responderLimpezaEmails([
+            'sucesso' => false,
+            'mensagem' => 'Selecione ao menos uma conta de e-mail.'
+        ]);
+    }
+
+    $contas = getEmailsCpanel($hospedagem, $server);
+    $listaContas = isset($contas['retorno']['result']['data'])
+        ? $contas['retorno']['result']['data']
+        : [];
+
+    if(isset($contas['error_msg']) || !is_array($listaContas))
+    {
+        responderLimpezaEmails([
+            'sucesso' => false,
+            'mensagem' => 'Não foi possível validar as contas de e-mail da hospedagem.'
+        ]);
+    }
+
+    $emailsDisponiveis = [];
+
+    foreach($listaContas as $conta)
+    {
+        if(isset($conta['email']))
+        {
+            $emailsDisponiveis[strtolower($conta['email'])] = true;
+        }
+    }
+
+    foreach($emails as $email)
+    {
+        if(!isset($emailsDisponiveis[$email]))
+        {
+            responderLimpezaEmails([
+                'sucesso' => false,
+                'mensagem' => 'A conta '.$email.' não pertence a esta hospedagem. Nenhuma mensagem foi excluída.'
+            ]);
+        }
+    }
+
+    $query = 'BEFORE '.$data->format('d-M-Y');
+    $resultados = [];
+    $contasProcessadas = 0;
+
+    foreach($emails as $email)
+    {
+        $params = [
+            'cpanel_jsonapi_user'       => strtolower($hospedagem['username']),
+            'cpanel_jsonapi_apiversion' => 3,
+            'cpanel_jsonapi_module'     => 'Mailboxes',
+            'cpanel_jsonapi_func'       => 'get_mailbox_status_list',
+            'account'                   => $email
+        ];
+
+        $consulta = executarAcaoWHM($server, 'cpanel', $params);
+
+        if(!sucessoUapiLimpezaEmails($consulta))
+        {
+            $resultados[] = [
+                'email' => $email,
+                'sucesso' => false,
+                'mensagem' => 'Falha ao listar pastas: '.erroUapiLimpezaEmails($consulta)
+            ];
+            continue;
+        }
+
+        $pastas = isset($consulta['retorno']['result']['data'])
+            ? $consulta['retorno']['result']['data']
+            : [];
+
+        if(!is_array($pastas))
+        {
+            $resultados[] = [
+                'email' => $email,
+                'sucesso' => false,
+                'mensagem' => 'A API retornou uma lista de pastas inválida.'
+            ];
+            continue;
+        }
+
+        $pastasProcessadas = 0;
+        $erros = [];
+
+        foreach($pastas as $pasta)
+        {
+            if(!is_array($pasta) || empty($pasta['guid']))
+            {
+                continue;
+            }
+
+            $params['cpanel_jsonapi_func'] = 'expunge_messages_for_mailbox_guid';
+            $params['mailbox_guid'] = (string)$pasta['guid'];
+            $params['query'] = $query;
+
+            $exclusao = executarAcaoWHM($server, 'cpanel', $params);
+
+            if(sucessoUapiLimpezaEmails($exclusao))
+            {
+                $pastasProcessadas++;
+            }
+            else
+            {
+                $nomePasta = isset($pasta['mailbox']) ? $pasta['mailbox'] : 'Pasta sem nome';
+                $erros[] = $nomePasta.': '.erroUapiLimpezaEmails($exclusao);
+            }
+        }
+
+        $sucesso = empty($erros);
+
+        if($sucesso)
+        {
+            $contasProcessadas++;
+        }
+
+        $resultados[] = [
+            'email' => $email,
+            'sucesso' => $sucesso,
+            'pastas' => $pastasProcessadas,
+            'mensagem' => $sucesso
+                ? 'Limpeza executada em '.$pastasProcessadas.' pastas.'
+                : implode(' | ', $erros)
+        ];
+    }
+
+    responderLimpezaEmails([
+        'sucesso' => $contasProcessadas === count($emails),
+        'contasProcessadas' => $contasProcessadas,
+        'resultados' => $resultados
+    ]);
+}
 
 function getEmails($hospedagem, $server)
 {
@@ -2241,6 +2459,78 @@ $(document).off('click', '#btnExcluirMassa').on('click', '#btnExcluirMassa', fun
         },
         'json'
     );
+});
+
+
+$(document).off('click', '#btnLimparMensagensMassa').on('click', '#btnLimparMensagensMassa', function(){
+
+    var btn = $(this);
+    var selecionados = $('.emailCheckbox:checked').map(function(){ return $(this).val(); }).get();
+    var dataCorte = $('#dataCorteEmails').val();
+
+    if(selecionados.length === 0)
+    {
+        alert('Selecione ao menos uma conta de e-mail.');
+        return;
+    }
+
+    if(!dataCorte)
+    {
+        alert('Informe a data de corte.');
+        return;
+    }
+
+    var dataExibicao = dataCorte.split('-').reverse().join('/');
+
+    if(!confirm('Excluir permanentemente as mensagens anteriores a ' + dataExibicao + ' das ' + selecionados.length + ' contas selecionadas?'))
+    {
+        return;
+    }
+
+    btn.prop('disabled', true).html('<i class="fa fa-refresh fa-spin"></i> Limpando...');
+    $('#resultadoEmails').show().html('Limpando mensagens das contas selecionadas...');
+
+    $.post(
+        'automacao-emails-core.php?id=<?=$idServico?>',
+        {
+            acao: 'limparMensagensLote',
+            emails: selecionados,
+            dataCorte: dataCorte
+        },
+        function(retorno){
+
+            var html = '<div class="alert alert-' + (retorno.sucesso ? 'success' : 'warning') + '">';
+            html += '<b>' + (retorno.sucesso ? 'Limpeza concluída.' : 'Limpeza concluída parcialmente ou com erros.') + '</b>';
+            html += '<ul style="margin:10px 0 0">';
+
+            $.each(retorno.resultados || [], function(i, item){
+                html += '<li><b>' + $('<div>').text(item.email).html() + '</b>: ';
+                html += $('<div>').text(item.mensagem).html() + '</li>';
+            });
+
+            html += '</ul></div>';
+            $('#resultadoEmails').html(html);
+
+            if(retorno.contasProcessadas > 0)
+            {
+                $('#btnRefreshLista').trigger('click');
+            }
+        },
+        'json'
+    ).fail(function(xhr){
+
+        $('#resultadoEmails').html(
+            '<div class="alert alert-danger">Falha ao executar a limpeza.<pre>' +
+            $('<div>').text(xhr.responseText).html() +
+            '</pre></div>'
+        );
+
+    }).always(function(){
+
+        btn.prop('disabled', false).html('<i class="fa fa-eraser"></i> Limpar mensagens');
+
+    });
+
 });
 
 function atualizarContador() {
