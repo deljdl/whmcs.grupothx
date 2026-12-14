@@ -193,19 +193,91 @@ function pdfPath(string $dir, string $ref, string $status): string
     return $dir.'/'.$ref.'-'.$status.'.pdf';
 }
 
-function syncPdf(string $dir, string $ref, string $status, string $key): bool
+function legacyPath(int $id): string
+{
+    return ROOT_WHMCS.'/thx/notasfiscais/'.md5(NOTAS_TOKEN.$id).'.pdf';
+}
+
+function samePdf(string $one,string $other): bool
+{
+    if (!is_file($one) || !is_file($other) || is_link($one) || is_link($other)) return false;
+    $hash = @hash_file('sha256',$one);
+    $otherHash = @hash_file('sha256',$other);
+    return is_string($hash) && is_string($otherHash) && hash_equals($hash,$otherHash);
+}
+
+function legacyTestPdf(int $id): bool
+{
+    $dest = legacyPath($id);
+    if (!is_file($dest) || !Capsule::schema()->hasTable(TABLE)) return false;
+    $rows = Capsule::table(TABLE)->where('invoice_id',$id)->get(['reference','access_key']);
+    if (!$rows->count()) return false;
+    try {
+        $dir = directory();
+    } catch (\DomainException $e) {
+        // Sem o arquivo privado para comparar, não reenvie uma possível nota de teste.
+        foreach ($rows as $row) if (!empty($row->access_key)) return true;
+        return false;
+    }
+    foreach ($rows as $row) {
+        if (samePdf($dest,pdfPath($dir,$row->reference,'autorizada'))) return true;
+    }
+    return false;
+}
+
+function syncPdf(string $dir, string $ref, string $status, string $key): string
 {
     $dest = pdfPath($dir,$ref,$status);
-    if (is_file($dest)) return true;
+    if (is_file($dest)) return $dest;
     [$http,$pdf] = request(['documento'=>'pdf','chave'=>$key],null,true);
-    if ($http !== 200 || $pdf === null) return false;
-    $part = tempnam($dir,'danfse-');
-    if ($part === false) return false;
+    if ($http !== 200 || $pdf === null) {
+        $why = $http === 200 ? 'A API não retornou um arquivo PDF válido.' : ($http ? 'A API do PDF retornou HTTP '.$http.'.' : 'A conexão ao baixar o PDF falhou ou excedeu o limite.');
+        throw new \DomainException($why);
+    }
+    $part = @tempnam($dir,'danfse-');
+    if ($part === false) throw new \DomainException('O WHMCS não conseguiu preparar o arquivo do PDF.');
     try {
-        return chmod($part,0600) && file_put_contents($part,$pdf,LOCK_EX) === strlen($pdf) && rename($part,$dest);
+        if (!@chmod($part,0600) || @file_put_contents($part,$pdf,LOCK_EX) !== strlen($pdf) || !@rename($part,$dest)) {
+            throw new \DomainException('O WHMCS não conseguiu gravar a cópia privada do PDF.');
+        }
+        return $dest;
     } finally {
         if (is_file($part)) unlink($part);
     }
+}
+
+function publishLegacyPdf(string $source,int $id): void
+{
+    $dest = legacyPath($id);
+    if (samePdf($source,$dest)) return;
+    if (file_exists($dest) || is_link($dest)) throw new \DomainException('Já existe outro PDF no destino da fatura. Não foi sobrescrito.');
+    $folder = dirname($dest);
+    if (!is_dir($folder) && !@mkdir($folder,0755,true) && !is_dir($folder)) {
+        throw new \DomainException('Não foi possível criar a pasta de notas do WHMCS.');
+    }
+    $input = @fopen($source,'rb');
+    if (!$input) throw new \DomainException('O PDF privado não pôde ser lido.');
+    $output = @fopen($dest,'xb');
+    if (!$output) {
+        fclose($input);
+        if (samePdf($source,$dest)) return;
+        throw new \DomainException('A pasta de notas não está gravável ou já existe outro PDF.');
+    }
+    $stat = fstat($output);
+    $ok = false;
+    try {
+        $length = filesize($source);
+        $ok = $length > 0 && @chmod($dest,0600) && stream_copy_to_stream($input,$output) === $length && fflush($output);
+    } finally {
+        fclose($input);
+        fclose($output);
+        if (!$ok) {
+            clearstatcache(true,$dest);
+            $current = @lstat($dest);
+            if ($stat && $current && $stat['ino']===$current['ino'] && $stat['dev']===$current['dev']) @unlink($dest);
+        }
+    }
+    if (!$ok) throw new \DomainException('Falha ao salvar o PDF no caminho usado pelo WHMCS.');
 }
 
 function applyResult(string $dir,string $ref,array $result, ?string $message = null): array
@@ -215,12 +287,22 @@ function applyResult(string $dir,string $ref,array $result, ?string $message = n
     if ($key) $patch['access_key'] = $key;
     if ($status === 'cancelada') $patch['cancel_payload'] = null;
     patch($ref,$patch);
-    $ready = in_array($status,['autorizada','cancelada'],true) && $key && syncPdf($dir,$ref,$status,$key);
+    $ready = false;
+    $id = (int)substr($ref,7);
     $msg = $message ?? 'Situação fiscal: '.$status.'.';
-    if (in_array($status,['autorizada','cancelada'],true) && !$ready) {
-        $msg .= ' PDF ainda indisponível. Use o mesmo botão para recuperar somente o documento.';
+    if (in_array($status,['autorizada','cancelada'],true) && $key) {
+        try {
+            if ($status === 'cancelada' && samePdf(legacyPath($id),pdfPath($dir,$ref,'autorizada'))) {
+                if (!@unlink(legacyPath($id))) $msg .= ' Não foi possível retirar a cópia autorizada da pasta de notas.';
+            }
+            $pdf = syncPdf($dir,$ref,$status,$key);
+            $ready = true;
+            if ($status === 'autorizada') publishLegacyPdf($pdf,$id);
+        } catch (\DomainException $e) {
+            $msg .= ' '.$e->getMessage().' Use o mesmo botão para tentar recuperar só o PDF.';
+        }
     }
-    return ['reference'=>$ref,'status'=>$status,'pdf'=>$ready,'message'=>$msg];
+    return ['reference'=>$ref,'status'=>$status,'pdf'=>$ready,'legacy'=>is_file(legacyPath($id)),'message'=>$msg];
 }
 
 function operate(object $invoice,string $dir,string $op,array $input): array
@@ -266,7 +348,7 @@ function operate(object $invoice,string $dir,string $op,array $input): array
                 return ['reference'=>$ref,'status'=>'cancelamento_pendente','pdf'=>false,
                     'message'=>'O cancelamento ainda precisa ser conferido. Use Cancelar via API para verificar a solicitação original.'];
             }
-            return applyResult($dir,$ref,$found,$found[0] === 'rejeitada' ? describe($remote) : null);
+            return applyResult($dir,$ref,$found,$found[0] === 'autorizada' ? 'Nota já autorizada. Nenhuma nova emissão foi feita.' : ($found[0] === 'rejeitada' ? describe($remote) : null));
         }
         $missing = $remote[0] === 404 && ($remote[1]['codigo'] ?? '') === 'NAO_ENCONTRADO';
         if (!$missing && !in_array($found[0] ?? '', ['reservada','pendente'],true)) {

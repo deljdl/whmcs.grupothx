@@ -65,6 +65,12 @@ add_hook('AdminAreaHeaderOutput', 1, function($vars)
                 </div>
             </div>'.\THX\NfseHomolog\panel($vars,(int)$idFaturaParaEnvio);
 
+            if (is_file($pathSavedPdfNota) && \THX\NfseHomolog\legacyTestPdf((int)$idFaturaParaEnvio))
+            {
+                // Um PDF de homologação usa o nome legado, mas nunca deve ser reenviado para o cliente.
+                die('<div class="row"><div class="col-md-12"><p class="alert alert-success">PDF de homologação disponível. Nenhum envio ao cliente foi feito.</p></div>'.$blocoGerarNota.'</div>');
+            }
+
             if(file_exists($pathSavedPdfNota))
             {
                 if (empty($_GET['reenviar']))
@@ -494,6 +500,11 @@ no valor de *R$ {$dadosCliente[0]->total}* já foi emitida e enviada aqui e *em 
                             }).done(function(data) {
                                 panel.attr('data-status',data.status).attr('data-reference',data.reference);
                                 result.text(data.reference + ' · ' + data.message);
+                                if (typeof data.legacy === 'boolean') {
+                                    $('.abrir-modal-nota').filter(function() {
+                                        return $(this).attr('data-id') === panel.attr('data-invoice');
+                                    }).toggleClass('btn-success',data.legacy).toggleClass('btn-default',!data.legacy);
+                                }
                                 const pdfUrl = new URL(url);
                                 pdfUrl.searchParams.set('thx_nfse_api','pdf');
                                 pdfUrl.searchParams.set('invoice_id',panel.attr('data-invoice'));
