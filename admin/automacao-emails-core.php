@@ -498,10 +498,9 @@ echo renderListaEmails(
     $countEmails,
     $percentual,
     $hospedagem,
-    $quota
+    $quota,
+    $emailsSubdominios
 );
-
-echo renderTabelaLimpezaSubdominios($emailsSubdominios);
 
 echo renderFormularioNovoEmail();
 
@@ -1074,7 +1073,7 @@ function gerarMensagemWhatsApp($emails, $dominio)
     <textarea id="textoWhatsApp">'.htmlspecialchars($texto).'</textarea>';
 }
 
-function renderListaEmails($emailsValidos, $countEmails, $percentual, $hospedagem, $quota)
+function renderListaEmails($emailsValidos, $countEmails, $percentual, $hospedagem, $quota, $emailsSubdominios)
 {
     ob_start();
     $envioContaSuspenso = isset($quota['dados']['outgoing_mail_suspended'])
@@ -1177,6 +1176,7 @@ function renderListaEmails($emailsValidos, $countEmails, $percentual, $hospedage
         </div>
 
         <?=renderTabelaEmails($emailsValidos, $hospedagem)?>
+        <?=renderTabelaLimpezaSubdominios($emailsSubdominios)?>
 
     </div>
 
@@ -1939,7 +1939,22 @@ function limparMensagensLote($hospedagem, $server)
     if(!empty($detalhesWhatsApp))
     {
         $totalContas = count($detalhesWhatsApp);
-        $textoWhatsApp = getHeaderWhatsApp($hospedagem['domain'], 'limpeza', $totalContas);
+        $dominiosLimpeza = [];
+
+        foreach($emails as $emailSelecionado)
+        {
+            $partesEmail = explode('@', $emailSelecionado);
+            if(count($partesEmail) === 2)
+            {
+                $dominiosLimpeza[$partesEmail[1]] = true;
+            }
+        }
+
+        $dominioRelatorio = count($dominiosLimpeza) === 1
+            ? key($dominiosLimpeza)
+            : $hospedagem['domain'];
+
+        $textoWhatsApp = getHeaderWhatsApp($dominioRelatorio, 'limpeza', $totalContas);
         $textoWhatsApp .= "*Data da limpeza:* ".date('d/m/Y')."\n";
         $textoWhatsApp .= "*Critério:* mensagens anteriores a ".$data->format('d/m/Y')."\n";
         $textoWhatsApp .= "*Contas limpas:* ".$contasProcessadas." de ".count($emails)."\n";
