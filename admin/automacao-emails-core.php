@@ -2956,10 +2956,24 @@ $(document).off('click', '#btnLimparMensagensMassa').on('click', '#btnLimparMens
 
     var dataExibicao = dataCorte.split('-').reverse().join('/');
 
-    if(!confirm('Excluir permanentemente as mensagens anteriores a ' + dataExibicao + ' das ' + selecionados.length + ' contas selecionadas?'))
+    var confirmacao = JSON.stringify([selecionados, dataCorte]);
+
+    if(btn.data('confirmacaoLimpeza') !== confirmacao)
     {
+        clearTimeout(btn.data('timerLimpeza'));
+        btn.data('confirmacaoLimpeza', confirmacao)
+           .removeClass('btn-warning').addClass('btn-danger')
+           .text('Confirmar limpeza de ' + selecionados.length + ' conta(s) antes de ' + dataExibicao + '?');
+
+        btn.data('timerLimpeza', setTimeout(function(){
+            btn.removeData('confirmacaoLimpeza').removeClass('btn-danger').addClass('btn-warning')
+               .html('<i class="fa fa-eraser"></i> Limpar mensagens');
+        }, 5000));
         return;
     }
+
+    clearTimeout(btn.data('timerLimpeza'));
+    btn.removeData('confirmacaoLimpeza').removeClass('btn-danger').addClass('btn-warning');
 
     btn.prop('disabled', true).html('<i class="fa fa-refresh fa-spin"></i> Limpando...');
     $('#resultadoEmails').show().html('Limpando mensagens das contas selecionadas...');
