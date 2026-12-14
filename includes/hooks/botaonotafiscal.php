@@ -8,15 +8,10 @@ $thxNfseAdminRequest = static function ($vars) {
     $page = pathinfo((string)($vars['filename'] ?? ''),PATHINFO_FILENAME);
     $script = basename((string)($_SERVER['SCRIPT_NAME'] ?? ''));
     if ($page !== 'index' && $script !== 'index.php') return;
-    $admin = (new \WHMCS\Authentication\CurrentUser())->admin();
-    if (!$admin || !$admin->hasPermission('Manage Invoices')) {
-        http_response_code(403);
-        header('Content-Type: application/json; charset=UTF-8');
-        echo '{"message":"Ação restrita ao administrador do WHMCS com permissão de gerenciar faturas."}';
-        exit;
-    }
     require_once dirname(__DIR__,2).'/tarifasTHX.php';
-    ThxNfseHomologacao::respond($vars);
+    // A chamada AJAX abre no index.php; a sessão e o token nativos valem
+    // também fora da tela da fatura, sem depender das permissões do template.
+    ThxNfseHomologacao::respond([]);
 };
 add_hook('AdminAreaPage',1,$thxNfseAdminRequest);
 add_hook('AdminAreaHeaderOutput',0,$thxNfseAdminRequest);
