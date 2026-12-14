@@ -466,7 +466,9 @@ no valor de *R$ {$dadosCliente[0]->total}* já foi emitida e enviada aqui e *em 
 
                         $(document).on('click', '.thx-nfse-action', function() {
                             const panel = $(this).closest('.thx-nfse-homolog');
-                            const action = $(this).attr('data-op');
+                            const clicked = $(this);
+                            const caption = clicked.text();
+                            const action = clicked.attr('data-op');
                             const status = panel.attr('data-status');
                             const ref = panel.attr('data-reference');
                             const reissue = action === 'emitir' && status === 'cancelada';
@@ -475,6 +477,10 @@ no valor de *R$ {$dadosCliente[0]->total}* já foi emitida e enviada aqui e *em 
                             const result = panel.find('.thx-nfse-result');
                             const controls = panel.find('.thx-nfse-action');
                             controls.prop('disabled',true);
+                            panel.attr('aria-busy','true');
+                            clicked.empty()
+                                .append('<i class="fas fa-spinner fa-spin" aria-hidden="true"></i>')
+                                .append(document.createTextNode(' Aguarde…'));
                             result.text('Consultando a API de homologação…');
                             const url = new URL(window.location.href);
                             ['checarnota','reenviar','verificar_nota','thx_nfse_api'].forEach(key => url.searchParams.delete(key));
@@ -494,6 +500,8 @@ no valor de *R$ {$dadosCliente[0]->total}* já foi emitida e enviada aqui e *em 
                             }).fail(function(xhr) {
                                 result.text(xhr.responseJSON?.message || 'Falha ao consultar a API. Reabra a fatura e consulte a mesma referência.');
                             }).always(function() {
+                                clicked.text(caption);
+                                panel.removeAttr('aria-busy');
                                 controls.prop('disabled',false);
                                 const state = panel.attr('data-status');
                                 panel.find('[data-op="cancelar"]').prop('disabled',!['autorizada','cancelada','cancelamento_pendente'].includes(state));
