@@ -1502,6 +1502,10 @@ function criarEmails($hospedagem, $server)
     $emails = array_unique(array_filter(array_map('trim', explode("\n", $emails))));
     $resultadoWhatsApp = array();
 
+    $dominiosPermitidos = [strtolower($hospedagem['domain'])];
+    $dominiosConsultados = false;
+    $criados = [];
+
     ob_start();
     foreach($emails as $emailOriginal)
     {
@@ -1509,25 +1513,65 @@ function criarEmails($hospedagem, $server)
         if(!$emailOriginal) continue;
 
         $email = normalizarEmail($emailOriginal);
+        $dominio = strtolower($hospedagem['domain']);
+
+        if(strpos($emailOriginal, '@') !== false)
+        {
+            $dominio = strtolower(trim(substr($emailOriginal, strpos($emailOriginal, '@') + 1)));
+        }
+
+        $emailCompleto = $email.'@'.$dominio;
+
+        if($dominio !== strtolower($hospedagem['domain']) && !$dominiosConsultados)
+        {
+            $dominiosConsultados = true;
+            $consulta = executarAcaoWHM($server, 'cpanel', [
+                'cpanel_jsonapi_user' => strtolower($hospedagem['username']),
+                'cpanel_jsonapi_apiversion' => 3,
+                'cpanel_jsonapi_module' => 'Email',
+                'cpanel_jsonapi_func' => 'list_mail_domains'
+            ]);
+
+            if(sucessoUapiLimpezaEmails($consulta))
+            {
+                foreach(($consulta['retorno']['result']['data'] ?? []) as $item)
+                {
+                    $nome = is_array($item) ? ($item['domain'] ?? '') : $item;
+                    if(is_string($nome)) $dominiosPermitidos[] = strtolower(trim($nome));
+                }
+            }
+        }
+
+        if(!filter_var($emailCompleto, FILTER_VALIDATE_EMAIL) || !in_array($dominio, $dominiosPermitidos, true))
+        {
+            $erro = 'Endereço inválido ou domínio não confirmado nesta hospedagem.';
+            $resultadoWhatsApp[] = ['email' => $emailCompleto, 'senha' => '', 'ok' => false, 'erro' => $erro];
+            echo '<h4>'.htmlspecialchars($emailOriginal, ENT_QUOTES, 'UTF-8').'</h4>'.$erro.'<hr>';
+            continue;
+        }
+
+        if(isset($criados[$emailCompleto])) continue;
+        $criados[$emailCompleto] = true;
+
         $senha = gerarSenha();
-        $resultado = criarEmail($hospedagem, $server, $email, $senha);
+        $resultado = criarEmail($hospedagem, $server, $email, $senha, $dominio);
 
         $dados = isset($resultado['retorno']['cpanelresult']['data'][0]) ? $resultado['retorno']['cpanelresult']['data'][0] : array();
         $ok = !empty($dados['result']);
         $erro = !$ok ? (isset($dados['reason']) ? $dados['reason'] : 'Erro desconhecido') : '';
 
         if($ok) {
-            salvarCredencialEmail($hospedagem['id'], $email.'@'.$hospedagem['domain'], $senha, true);
+            salvarCredencialEmail($hospedagem['id'], $emailCompleto, $senha, true);
         }
 
         $resultadoWhatsApp[] = array(
-            'email' => $email.'@'.$hospedagem['domain'],
+            'email' => $emailCompleto,
             'senha' => $senha,
             'ok'    => $ok,
             'erro'  => $erro
         );
 
-        echo '<h4>'.$emailOriginal.' → '.$email.'@'.$hospedagem['domain'].'</h4>';
+        echo '<h4>'.$emailOriginal.' → '.$emailCompleto.'</h4>';
         echo '<pre>'; print_r($resultado); echo '</pre><hr>';
     }
 
@@ -1541,7 +1585,7 @@ function criarEmails($hospedagem, $server)
     exit;
 }
 
-function criarEmail($hospedagem, $server, $conta, $senha)
+function criarEmail($hospedagem, $server, $conta, $senha, $dominio = null)
 {
     $params = array(
         'cpanel_jsonapi_user'       => $hospedagem['username'],
@@ -1549,7 +1593,7 @@ function criarEmail($hospedagem, $server, $conta, $senha)
         'cpanel_jsonapi_module'     => 'Email',
         'cpanel_jsonapi_func'       => 'addpop',
         'email'                     => $conta,
-        'domain'                    => $hospedagem['domain'],
+        'domain'                    => $dominio ?? $hospedagem['domain'],
         'password'                  => $senha,
         'quota'                     => 0
     );
