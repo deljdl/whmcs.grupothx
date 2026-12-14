@@ -413,10 +413,22 @@ function cancelNote(string $dir,object $row,array $remote,?array $found,array $i
         'message'=>describe($reply).' A solicitação original de cancelamento foi preservada; confira pelo mesmo botão.'];
 }
 
+function outputJson(array $result,int $buffer): void
+{
+    while (ob_get_level() >= $buffer) {
+        if (!ob_end_clean()) break;
+    }
+    echo json_encode($result,JSON_INVALID_UTF8_SUBSTITUTE|JSON_UNESCAPED_UNICODE);
+}
+
 function respond(array $vars): void
 {
     $op = $_GET['thx_nfse_api'] ?? '';
     if (!is_string($op) || !in_array($op,['emitir','cancelar','pdf'],true)) return;
+    ob_start();
+    $buffer = ob_get_level();
+    $step = 'validação do pedido';
+    $trace = substr(bin2hex(random_bytes(6)),0,12);
     header('Cache-Control: no-store');
     header('X-Content-Type-Options: nosniff');
     header('Content-Type: application/json; charset=UTF-8');
@@ -433,7 +445,9 @@ function respond(array $vars): void
             http_response_code(403);
             throw new \DomainException('A validação de segurança do WHMCS não conferiu. Atualize a fatura e reabra o modal.');
         }
+        $step = 'carregar fatura';
         $invoice = invoice($id);
+        $step = 'acessar pasta do PDF';
         $dir = directory($op !== 'pdf');
         if ($op === 'pdf') {
             $row = lookup($id);
@@ -444,17 +458,21 @@ function respond(array $vars): void
             }
             header('Content-Type: application/pdf');
             header('Content-Disposition: attachment; filename="homologacao-'.$row->reference.'-'.$row->fiscal_status.'.pdf"');
+            while (ob_get_level() >= $buffer) {
+                if (!ob_end_clean()) break;
+            }
             readfile($path);
             exit;
         }
-        echo json_encode(operate($invoice,$dir,$op,$_POST),JSON_INVALID_UTF8_SUBSTITUTE|JSON_UNESCAPED_UNICODE);
+        $step = $op === 'cancelar' ? 'consultar ou cancelar a nota' : 'consultar, emitir ou recuperar o PDF';
+        outputJson(operate($invoice,$dir,$op,$_POST),$buffer);
     } catch (\DomainException $e) {
         if ((int)http_response_code() < 400) http_response_code(422);
-        echo json_encode(['message'=>$e->getMessage()],JSON_INVALID_UTF8_SUBSTITUTE|JSON_UNESCAPED_UNICODE);
+        outputJson(['message'=>$e->getMessage()],$buffer);
     } catch (\Throwable $e) {
-        error_log('THX NFS-e homologação: '.get_class($e).' em linha '.$e->getLine());
+        error_log('THX NFS-e homologação: diagnóstico '.$trace.' etapa='.$step.' tipo='.get_class($e).' arquivo='.basename($e->getFile()).' linha='.$e->getLine());
         http_response_code(503);
-        echo '{"message":"Não foi possível concluir o teste. Consulte pela mesma referência."}';
+        outputJson(['message'=>'Falha no WHMCS ao '.$step.'. Diagnóstico: '.$trace.'. Nenhuma referência nova deve ser criada para recuperar o PDF.'],$buffer);
     }
     exit;
 }

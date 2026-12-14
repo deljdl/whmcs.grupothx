@@ -2,6 +2,17 @@
 
 use WHMCS\Database\Capsule;
 
+// Atenda as ações da API antes de o WHMCS renderizar o HTML do admin.
+add_hook('AdminAreaPage', 1, function($vars) {
+    if (!isset($_GET['thx_nfse_api'])) return;
+    $page = pathinfo((string)($vars['filename'] ?? ''),PATHINFO_FILENAME);
+    if (!in_array($page,['invoices','clientsinvoices'],true)
+        && ($vars['pageicon'] ?? '') !== 'invoices'
+        && !preg_match('~/billing/invoice/[0-9]+/?~',$_SERVER['REQUEST_URI'] ?? '')) return;
+    require_once ROOT_WHMCS.'/thx/nfse-homologacao.php';
+    \THX\NfseHomolog\respond($vars);
+});
+
 add_hook('AdminAreaHeaderOutput', 1, function($vars)
 {
 
@@ -509,8 +520,12 @@ no valor de *R$ {$dadosCliente[0]->total}* já foi emitida e enviada aqui e *em 
                                 pdfUrl.searchParams.set('thx_nfse_api','pdf');
                                 pdfUrl.searchParams.set('invoice_id',panel.attr('data-invoice'));
                                 panel.find('.thx-nfse-pdf').attr('href',pdfUrl.toString()).prop('hidden',!data.pdf);
-                            }).fail(function(xhr) {
-                                result.text(xhr.responseJSON?.message || 'Falha ao consultar a API. Reabra a fatura e consulte a mesma referência.');
+                            }).fail(function(xhr,reason) {
+                                const code = xhr.status ? 'HTTP ' + xhr.status : 'sem resposta HTTP';
+                                const detail = reason === 'parsererror' ? 'O painel devolveu uma resposta que não era JSON.'
+                                    : reason === 'timeout' ? 'O painel demorou demais para responder.'
+                                    : 'O painel não confirmou o resultado da operação.';
+                                result.text(xhr.responseJSON?.message || code + ': ' + detail + ' Isso não indica duplicidade.');
                             }).always(function() {
                                 clicked.text(caption);
                                 panel.removeAttr('aria-busy');
