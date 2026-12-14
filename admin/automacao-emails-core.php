@@ -2777,6 +2777,7 @@ $(document).off('click', '.alterarSenha').on('click', '.alterarSenha', function(
                 // Encontra o botão de copiar na mesma célula da tabela
                 btn.siblings('.btnCopiarIndividual')
                    .attr('data-texto', retorno.texto)
+                   .attr('data-senha', retorno.senha)
                    .show();
                 btn.siblings('.btnCopiarSenha')
                    .attr('data-senha', retorno.senha)
@@ -2892,6 +2893,7 @@ $(document).off('click', '#btnAlterarSenhaMassa').on('click', '#btnAlterarSenhaM
             if(retorno.status === 'OK') {
                 $('#areaWhatsApp').html(retorno.html);
                 $('#resultadoEmails').html(retorno.debug);
+                $('#btnRefreshLista').trigger('click');
             }
             atualizarContador();
         },
