@@ -1,0 +1,418 @@
+<?php
+declare(strict_types=1);
+
+namespace THX\NfseHomolog;
+
+use WHMCS\Database\Capsule;
+
+const TABLE = 'mod_thx_nfse_homolog';
+const ENDPOINT = 'https://nfse.grupothx.com.br/api.php';
+
+function config(array $vars): ?array
+{
+    $cfg = defined('THX_NFSE_HOMOLOGACAO') ? constant('THX_NFSE_HOMOLOGACAO') : null;
+    if (!is_array($cfg) || (int)($vars['adminid'] ?? 0) < 1
+        || (int)$vars['adminid'] !== (int)($cfg['admin_id'] ?? 0)
+        || (int)$vars['adminid'] !== (int)($_SESSION['adminid'] ?? 0)
+        || (int)($cfg['client_id'] ?? 0) < 1) {
+        return null;
+    }
+    return $cfg;
+}
+
+function invoice(int $id, array $cfg): object
+{
+    $invoice = Capsule::table('tblinvoices')->where('id', $id)->where('userid', (int)$cfg['client_id'])->first();
+    if (!$invoice) throw new \DomainException('Esta fatura não pertence ao cliente de homologação configurado.');
+    return $invoice;
+}
+
+function directory(array $cfg): string
+{
+    $dir = realpath((string)($cfg['pdf_dir'] ?? ''));
+    $root = realpath(ROOT_WHMCS);
+    $web = realpath((string)($_SERVER['DOCUMENT_ROOT'] ?? ''));
+    if (!function_exists('curl_init') || !function_exists('mb_strlen')) {
+        throw new \DomainException('Habilite cURL e mbstring no PHP do WHMCS.');
+    }
+    if (!$dir || !$root || !$web || !is_dir($dir) || !is_writable($dir)
+        || $dir === $root || $dir === $web || strpos($dir, $root.'/') === 0 || strpos($dir, $web.'/') === 0
+        || (fileperms($dir) & 0077) !== 0) {
+        throw new \DomainException('Configure um diretório privado e gravável (0700) fora da raiz web para os PDFs de teste.');
+    }
+    return $dir;
+}
+
+function lookup(int $id): ?object
+{
+    if (!Capsule::schema()->hasTable(TABLE)) return null;
+    return Capsule::table(TABLE)->where('invoice_id', $id)->orderBy('revision', 'desc')->first();
+}
+
+function initTable(): void
+{
+    Capsule::connection()->statement('CREATE TABLE IF NOT EXISTS '.TABLE.' (
+        reference VARCHAR(100) CHARACTER SET ascii NOT NULL PRIMARY KEY,
+        invoice_id BIGINT UNSIGNED NOT NULL,
+        revision INT UNSIGNED NOT NULL,
+        payload MEDIUMTEXT NULL,
+        cancel_payload TEXT NULL,
+        access_key VARCHAR(64) CHARACTER SET ascii NULL,
+        fiscal_status VARCHAR(32) CHARACTER SET ascii NOT NULL,
+        UNIQUE KEY invoice_revision (invoice_id, revision)
+    ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4');
+}
+
+function patch(string $ref, array $values): void
+{
+    Capsule::table(TABLE)->where('reference', $ref)->update($values);
+}
+
+function payload(object $invoice, string $ref): string
+{
+    $client = \localAPI('GetClientsDetails',['clientid'=>(int)$invoice->userid,'stats'=>false],false);
+    if (!is_array($client) || ($client['result'] ?? '') !== 'success') throw new \DomainException('Não foi possível carregar os dados do tomador.');
+    $digits = static fn($value) => (string)preg_replace('/\D+/', '', (string)$value);
+    $clientRow = Capsule::table('tblclients')->where('id',$invoice->userid)->first();
+    $currency = $clientRow ? Capsule::table('tblcurrencies')->where('id',$clientRow->currency)->value('code') : '';
+    $doc = $digits($client['customfields3'] ?? '');
+    $cep = $digits($client['postcode'] ?? '');
+    $address = trim((string)($client['address1'] ?? ''));
+    $number = 'S/N';
+    if (preg_match('/^(.+),\s*([^,]+)$/u', $address, $parts)) {
+        $address = trim($parts[1]);
+        $number = trim($parts[2]);
+    }
+    $company = trim((string)($client['companyname'] ?? ''));
+    $name = strlen($doc) === 14 ? $company : trim(($client['firstname'] ?? '').' '.($client['lastname'] ?? ''));
+    $city = trim((string)($client['city'] ?? ''));
+    $state = strtoupper(trim((string)($client['state'] ?? '')));
+    $district = trim((string)($client['address2'] ?? ''));
+    $fields = [
+        'CPF/CNPJ' => in_array(strlen($doc), [11,14], true),
+        'nome ou razão social' => $name !== '', 'CEP' => strlen($cep) === 8,
+        'cidade' => $city !== '', 'UF (sigla)' => (bool)preg_match('/^[A-Z]{2}$/D', $state),
+        'logradouro' => $address !== '', 'bairro (Endereço 2)' => $district !== '',
+        'país (BR)' => strtoupper((string)($client['country'] ?? 'BR')) === 'BR',
+        'moeda BRL' => $currency === 'BRL',
+        'valor positivo' => (float)$invoice->total > 0,
+    ];
+    $missing = array_keys(array_filter($fields, static fn($valid) => !$valid));
+    if ($missing) throw new \DomainException('Confira na fatura ou no cadastro: '.implode(', ', $missing).'.');
+    $descriptions = [];
+    foreach (Capsule::table('tblinvoiceitems')->where('invoiceid', $invoice->id)->orderBy('id')->get() as $item) {
+        $text = trim((string)preg_replace('/\s+/u', ' ', strip_tags($item->description)));
+        if ($text !== '') $descriptions[] = $text;
+    }
+    $description = 'Serviços referentes à fatura '.$invoice->id.($descriptions ? ': '.implode('; ', $descriptions) : '.');
+    return json_encode([
+        'referencia'=>$ref, 'cliente'=>[
+            'documento'=>$doc, 'nome'=>$name, 'email'=>(string)($client['email'] ?? ''),
+            'telefone'=>$digits($client['phonenumber'] ?? ''), 'endereco'=>[
+                'cep'=>$cep,'cidade'=>$city,'uf'=>$state,'logradouro'=>$address,'numero'=>$number,'bairro'=>$district,
+            ],
+        ],
+        'descricao'=>$description,'valor'=>round((float)$invoice->total,2),
+        'competencia'=>(new \DateTimeImmutable('now', new \DateTimeZone('America/Sao_Paulo')))->format('Y-m-d'),
+    ], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+}
+
+function request(array $params, ?string $body = null, bool $pdf = false): array
+{
+    $buffer = '';
+    $max = $pdf ? 15*1024*1024 : 256*1024;
+    $url = ENDPOINT.($params ? '?'.http_build_query($params, '', '&', PHP_QUERY_RFC3986) : '');
+    $ch = curl_init($url);
+    curl_setopt_array($ch, [
+        CURLOPT_CONNECTTIMEOUT=>5, CURLOPT_TIMEOUT=>$pdf ? 40 : 15,
+        CURLOPT_FOLLOWLOCATION=>false, CURLOPT_SSL_VERIFYPEER=>true, CURLOPT_SSL_VERIFYHOST=>2,
+        CURLOPT_WRITEFUNCTION=>static function ($handle, string $chunk) use (&$buffer,$max): int {
+            if (strlen($buffer)+strlen($chunk)>$max) return 0;
+            $buffer .= $chunk;
+            return strlen($chunk);
+        },
+    ]);
+    if ($body !== null) {
+        curl_setopt($ch, CURLOPT_POST, true);
+        curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
+        curl_setopt($ch, CURLOPT_HTTPHEADER, ['Content-Type: application/json']);
+    }
+    $sent = curl_exec($ch);
+    $http = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    $type = (string)curl_getinfo($ch, CURLINFO_CONTENT_TYPE);
+    curl_close($ch);
+    if (!$sent) return [0, null];
+    if ($pdf) return [$http, stripos($type,'application/pdf') === 0 && strncmp($buffer,'%PDF-',5) === 0 ? $buffer : null];
+    $json = json_decode($buffer, true);
+    return [$http, is_array($json) ? $json : null];
+}
+
+function describe(array $reply): string
+{
+    [$http,$data] = $reply;
+    if (!$data) return $http ? 'Resposta inesperada da API (HTTP '.$http.').' : 'Falha de comunicação com a API.';
+    $msg = trim((string)($data['erro'] ?? ''));
+    if ($msg === '') $msg = 'API: '.($data['status'] ?? $data['codigo'] ?? 'resposta recebida').'.';
+    foreach (array_slice((array)($data['erros_sefin'] ?? []),0,4) as $item) {
+        if (is_array($item)) $msg .= ' '.($item['codigo'] ?? '').' '.($item['descricao'] ?? '');
+    }
+    return mb_substr('HTTP '.$http.': '.$msg,0,900);
+}
+
+function readResult(array $reply, string $ref): ?array
+{
+    [$http,$data] = $reply;
+    $status = $data['status'] ?? null;
+    if (!in_array($http,[200,202,422],true) || !in_array($status,[
+        'autorizada','cancelada','reservada','pendente','enviando','cancelamento_pendente','rejeitada',
+    ],true) || ($data['referencia'] ?? '') !== $ref || ($data['origem'] ?? '') !== 'whmcs') return null;
+    if (isset($data['ambiente']) && $data['ambiente'] !== 'homologacao') {
+        throw new \DomainException('Resposta fora da homologação. Operação interrompida.');
+    }
+    $key = $data['chave'] ?? null;
+    if (in_array($status,['autorizada','cancelada'],true)
+        && ($http !== 200 || ($data['sucesso'] ?? false) !== true || ($data['ambiente'] ?? '') !== 'homologacao'
+            || !is_string($key) || !preg_match('/^[0-9]{9}[0-9A-Z]{14}[0-9]{22}[0-9A-Z]{4}[0-9]$/D',$key))) return null;
+    return [$status,$key];
+}
+
+function pdfPath(string $dir, string $ref, string $status): string
+{
+    return $dir.'/'.$ref.'-'.$status.'.pdf';
+}
+
+function syncPdf(string $dir, string $ref, string $status, string $key): bool
+{
+    $dest = pdfPath($dir,$ref,$status);
+    if (is_file($dest)) return true;
+    [$http,$pdf] = request(['documento'=>'pdf','chave'=>$key],null,true);
+    if ($http !== 200 || $pdf === null) return false;
+    $part = tempnam($dir,'danfse-');
+    if ($part === false) return false;
+    try {
+        return chmod($part,0600) && file_put_contents($part,$pdf,LOCK_EX) === strlen($pdf) && rename($part,$dest);
+    } finally {
+        if (is_file($part)) unlink($part);
+    }
+}
+
+function applyResult(string $dir,string $ref,array $result, ?string $message = null): array
+{
+    [$status,$key] = $result;
+    $patch = ['fiscal_status'=>$status];
+    if ($key) $patch['access_key'] = $key;
+    if ($status === 'cancelada') $patch['cancel_payload'] = null;
+    patch($ref,$patch);
+    $ready = in_array($status,['autorizada','cancelada'],true) && $key && syncPdf($dir,$ref,$status,$key);
+    $msg = $message ?? 'Situação fiscal: '.$status.'.';
+    if (in_array($status,['autorizada','cancelada'],true) && !$ready) {
+        $msg .= ' PDF ainda indisponível. Use o mesmo botão para recuperar somente o documento.';
+    }
+    return ['reference'=>$ref,'status'=>$status,'pdf'=>$ready,'message'=>$msg];
+}
+
+function operate(object $invoice,string $dir,string $op,array $input): array
+{
+    $id = (int)$invoice->id;
+    initTable();
+    $pdo = Capsule::connection()->getPdo();
+    $lock = 'thx-nfse-'.substr(hash('sha256',Capsule::connection()->getDatabaseName().':'.$id),0,48);
+    $stmt = $pdo->prepare('SELECT GET_LOCK(?, 0)');
+    $stmt->execute([$lock]);
+    $granted = (int)$stmt->fetchColumn() === 1;
+    $stmt->closeCursor();
+    if (!$granted) throw new \DomainException('Já existe uma operação em andamento para esta fatura.');
+    try {
+        $row = lookup($id);
+        if (!$row && $op === 'cancelar') throw new \DomainException('Não há nota de teste local para cancelar. Consulte pelo botão Emitir via API.');
+        if (!$row && is_file(ROOT_WHMCS.'/thx/notasfiscais/'.md5(NOTAS_TOKEN.$id).'.pdf')) {
+            throw new \DomainException('A fatura já tem um PDF no fluxo antigo. Use outra fatura de exemplo para evitar duplicidade.');
+        }
+        $revision = (int)($row->revision ?? 0);
+        $ref = $row->reference ?? 'fatura-'.$id;
+        $remote = request(['referencia'=>$ref]);
+        $found = readResult($remote,$ref);
+        $reissue = $op === 'emitir' && ($input['reissue'] ?? '') === '1';
+        if ($reissue) {
+            if (!$row || ($input['reference'] ?? '') !== $ref || ($found[0] ?? '') !== 'cancelada') {
+                throw new \DomainException('Reemissão bloqueada: atualize o modal e confirme o cancelamento anterior.');
+            }
+            applyResult($dir,$ref,$found);
+            $ref = 'fatura-'.$id.'-R'.(++$revision);
+            $row = null;
+            $remote = request(['referencia'=>$ref]);
+            $found = readResult($remote,$ref);
+        }
+        if ($op === 'cancelar') return cancelNote($dir,$row,$remote,$found,$input);
+        $new = !$row;
+        if ($new && $found) {
+            Capsule::table(TABLE)->insert(['reference'=>$ref,'invoice_id'=>$id,'revision'=>$revision,'fiscal_status'=>$found[0]]);
+            return applyResult($dir,$ref,$found,describe($remote));
+        }
+        if ($row && $found && !in_array($found[0],['reservada','pendente'],true)) {
+            if ($row->cancel_payload && $found[0] === 'autorizada') {
+                return ['reference'=>$ref,'status'=>'cancelamento_pendente','pdf'=>false,
+                    'message'=>'O cancelamento ainda precisa ser conferido. Use Cancelar via API para verificar a solicitação original.'];
+            }
+            return applyResult($dir,$ref,$found,$found[0] === 'rejeitada' ? describe($remote) : null);
+        }
+        $missing = $remote[0] === 404 && ($remote[1]['codigo'] ?? '') === 'NAO_ENCONTRADO';
+        if (!$missing && !in_array($found[0] ?? '', ['reservada','pendente'],true)) {
+            throw new \DomainException(describe($remote).' Nenhuma emissão nova foi solicitada.');
+        }
+        if ($row && (!$row->payload || $row->access_key || $row->cancel_payload
+            || !in_array($row->fiscal_status,['reservada','pendente','enviando','indeterminado'],true))) {
+            throw new \DomainException('Não é possível repetir esta emissão. Nenhuma referência nova foi criada.');
+        }
+        $body = $row->payload ?? payload($invoice,$ref);
+        if ($new) Capsule::table(TABLE)->insert(['reference'=>$ref,'invoice_id'=>$id,'revision'=>$revision,'payload'=>$body,'fiscal_status'=>'reservada']);
+        $reply = request([],$body);
+        $result = readResult($reply,$ref);
+        if ($result) return applyResult($dir,$ref,$result,describe($reply));
+        $message = describe($reply);
+        if (in_array($reply[0],[0,202,503],true) || $reply[1] === null || ($reply[1]['codigo'] ?? '') === 'EMISSAO_REJEITADA') {
+            $check = request(['referencia'=>$ref]);
+            $result = readResult($check,$ref);
+            if ($result) return applyResult($dir,$ref,$result,describe($check));
+        }
+        $status = $reply[0] === 409 ? 'conflito' : ($reply[0] === 422 ? 'rejeitada' : 'indeterminado');
+        patch($ref,['fiscal_status'=>$status]);
+        return ['reference'=>$ref,'status'=>$status,'pdf'=>false,'message'=>$message.' A referência original foi preservada.'];
+    } finally {
+        $release = $pdo->prepare('SELECT RELEASE_LOCK(?)');
+        $release->execute([$lock]);
+        $release->closeCursor();
+    }
+}
+
+function cancelNote(string $dir,object $row,array $remote,?array $found,array $input): array
+{
+    $ref = $row->reference;
+    if (($input['reference'] ?? '') !== $ref) throw new \DomainException('A nota mudou. Reabra o modal antes de cancelar.');
+    if (($found[0] ?? '') === 'cancelada') return applyResult($dir,$ref,$found);
+    if (!in_array($found[0] ?? '',['autorizada','cancelamento_pendente'],true) || !$found[1]) {
+        throw new \DomainException('Cancelamento bloqueado: '.describe($remote));
+    }
+    $body = $row->cancel_payload;
+    if (!$body) {
+        if ($found[0] === 'cancelamento_pendente') throw new \DomainException('Já existe um cancelamento sem dados locais. Consulte a API antes de repetir.');
+        $reason = (string)($input['motivo'] ?? '');
+        $text = trim((string)($input['justificativa'] ?? ''));
+        $len = mb_strlen($text);
+        if (!in_array($reason,['1','2','9'],true) || $len < 15 || $len > 255) {
+            throw new \DomainException('Selecione o motivo e preencha uma justificativa de 15 a 255 caracteres.');
+        }
+        $body = json_encode(['chave'=>$found[1],'motivo'=>$reason,'justificativa'=>$text],JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR);
+        patch($ref,['cancel_payload'=>$body,'access_key'=>$found[1],'fiscal_status'=>'cancelamento_pendente']);
+    }
+    $reply = request(['acao'=>'cancelar'],$body);
+    $result = readResult($reply,$ref);
+    if ($result && in_array($result[0],['cancelada','cancelamento_pendente'],true)) return applyResult($dir,$ref,$result,describe($reply));
+    if (($reply[1]['codigo'] ?? '') === 'CANCELAMENTO_REJEITADO') {
+        patch($ref,['cancel_payload'=>null,'fiscal_status'=>'autorizada']);
+        return ['reference'=>$ref,'status'=>'autorizada','pdf'=>is_file(pdfPath($dir,$ref,'autorizada')),'message'=>describe($reply)];
+    }
+    $check = request(['referencia'=>$ref]);
+    $recovered = readResult($check,$ref);
+    if (($recovered[0] ?? '') === 'cancelada') return applyResult($dir,$ref,$recovered);
+    return ['reference'=>$ref,'status'=>'cancelamento_pendente','pdf'=>false,
+        'message'=>describe($reply).' A solicitação original de cancelamento foi preservada; confira pelo mesmo botão.'];
+}
+
+function respond(array $vars): void
+{
+    $op = $_GET['thx_nfse_api'] ?? '';
+    if (!is_string($op) || !in_array($op,['emitir','cancelar','pdf'],true)) return;
+    $cfg = config($vars);
+    header('Cache-Control: no-store');
+    header('X-Content-Type-Options: nosniff');
+    header('Content-Type: application/json; charset=UTF-8');
+    try {
+        if (!$cfg) { http_response_code(403); throw new \DomainException('Homologação não habilitada para este administrador.'); }
+        $verb = $_SERVER['REQUEST_METHOD'] ?? '';
+        if (($op === 'pdf' && $verb !== 'GET') || ($op !== 'pdf' && $verb !== 'POST')) {
+            http_response_code(405);
+            throw new \DomainException('Método inválido.');
+        }
+        $id = filter_var(($op === 'pdf' ? $_GET : $_POST)['invoice_id'] ?? '',FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
+        if (!$id) throw new \DomainException('Identificador de fatura inválido.');
+        if ($op !== 'pdf' && (empty($_SESSION['thx_nfse_csrf']) || !is_string($_POST['thx_csrf'] ?? null)
+            || !hash_equals($_SESSION['thx_nfse_csrf'],$_POST['thx_csrf']))) {
+            http_response_code(403);
+            throw new \DomainException('Sessão expirada. Reabra o modal da fatura.');
+        }
+        $invoice = invoice($id,$cfg);
+        $dir = directory($cfg);
+        if ($op === 'pdf') {
+            $row = lookup($id);
+            if (!$row || $row->cancel_payload || !in_array($row->fiscal_status,['autorizada','cancelada'],true)
+                || !is_file($path = pdfPath($dir,$row->reference,$row->fiscal_status))) {
+                http_response_code(404);
+                throw new \DomainException('PDF de teste indisponível.');
+            }
+            header('Content-Type: application/pdf');
+            header('Content-Disposition: attachment; filename="homologacao-'.$row->reference.'-'.$row->fiscal_status.'.pdf"');
+            readfile($path);
+            exit;
+        }
+        echo json_encode(operate($invoice,$dir,$op,$_POST),JSON_INVALID_UTF8_SUBSTITUTE|JSON_UNESCAPED_UNICODE);
+    } catch (\DomainException $e) {
+        if ((int)http_response_code() < 400) http_response_code(422);
+        echo json_encode(['message'=>$e->getMessage()],JSON_INVALID_UTF8_SUBSTITUTE|JSON_UNESCAPED_UNICODE);
+    } catch (\Throwable $e) {
+        error_log('THX NFS-e homologação: '.get_class($e).' em linha '.$e->getLine());
+        http_response_code(503);
+        echo '{"message":"Não foi possível concluir o teste. Consulte pela mesma referência."}';
+    }
+    exit;
+}
+
+function panel(array $vars,int $id): string
+{
+    $cfg = config($vars);
+    if (!$cfg || !$id) return '';
+    try {
+        invoice($id,$cfg);
+        $dir = directory($cfg);
+        $row = lookup($id);
+    } catch (\DomainException $e) {
+        return '';
+    } catch (\Throwable $e) {
+        error_log('THX NFS-e homologação: falha ao carregar o painel.');
+        return '';
+    }
+    $_SESSION['thx_nfse_csrf'] ??= bin2hex(random_bytes(32));
+    $esc = static fn(string $v): string => htmlspecialchars($v,ENT_QUOTES,'UTF-8');
+    $status = $esc($row->fiscal_status ?? 'não emitida');
+    $ref = $esc($row->reference ?? '');
+    $cancelDisabled = in_array($status,['autorizada','cancelada','cancelamento_pendente'],true) ? '' : ' disabled';
+    $pdf = $row && !$row->cancel_payload && in_array($status,['autorizada','cancelada'],true)
+        && is_file(pdfPath($dir,$ref,$status));
+    $hidden = $pdf ? '' : ' hidden';
+    $route = parse_url($_SERVER['REQUEST_URI'] ?? '',PHP_URL_PATH) ?: '';
+    if (strpos($route,'/') !== 0 || strpos($route,'//') === 0) $route = '';
+    $query = $_GET;
+    unset($query['checarnota'],$query['reenviar'],$query['verificar_nota']);
+    $query['thx_nfse_api'] = 'pdf';
+    $query['invoice_id'] = $id;
+    $pdfLink = $esc($route.'?'.http_build_query($query));
+    $csrf = $esc($_SESSION['thx_nfse_csrf']);
+    return <<<HTML
+<div class="col-md-12" style="margin:0 0 15px">
+  <div class="alert alert-info thx-nfse-homolog" data-invoice="$id" data-csrf="$csrf" data-status="$status" data-reference="$ref">
+    <strong>NFS-e via API (Homologação)</strong>
+    <p>Sem validade fiscal. Nenhum aviso é enviado ao cliente.</p>
+    <p class="thx-nfse-result" role="status">Situação: $status.</p>
+    <label>Motivo do cancelamento
+      <select class="form-control thx-nfse-reason"><option value="">Selecione</option><option value="1">Erro na emissão</option><option value="2">Serviço não prestado</option><option value="9">Outros</option></select>
+    </label>
+    <label style="display:block">Justificativa do cancelamento
+      <textarea class="form-control thx-nfse-text" rows="2" maxlength="255"></textarea>
+    </label>
+    <button class="btn btn-primary thx-nfse-action" data-op="emitir" type="button">Emitir via API (Teste)</button>
+    <button class="btn btn-danger thx-nfse-action" data-op="cancelar" type="button"$cancelDisabled>Cancelar via API (Teste)</button>
+    <a class="thx-nfse-pdf" href="$pdfLink"$hidden>Baixar PDF de teste</a>
+  </div>
+</div>
+HTML;
+}

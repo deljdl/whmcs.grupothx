@@ -24,6 +24,8 @@ add_hook('AdminAreaHeaderOutput', 1, function($vars)
     {
         ## chamada segura cli e http do tarifasTHX
         require_once(dirname(dirname(__DIR__)) . '/tarifasTHX.php');
+        require_once ROOT_WHMCS.'/thx/nfse-homologacao.php';
+        \THX\NfseHomolog\respond($vars);
 
         function urlAtual()
         {
@@ -60,7 +62,7 @@ add_hook('AdminAreaHeaderOutput', 1, function($vars)
                     '.botaoNFSE($_GET['checarnota']).'<br /><br />
 
                 </div>
-            </div>';
+            </div>'.\THX\NfseHomolog\panel($vars,(int)$idFaturaParaEnvio);
 
             if(file_exists($pathSavedPdfNota))
             {
@@ -461,6 +463,42 @@ no valor de *R$ {$dadosCliente[0]->total}* já foi emitida e enviada aqui e *em 
                                 botao.removeData('loading');
                             });
                         }
+
+                        $(document).on('click', '.thx-nfse-action', function() {
+                            const panel = $(this).closest('.thx-nfse-homolog');
+                            const action = $(this).attr('data-op');
+                            const status = panel.attr('data-status');
+                            const ref = panel.attr('data-reference');
+                            const reissue = action === 'emitir' && status === 'cancelada';
+                            if (reissue && !window.confirm('Solicitar reemissão em homologação após o cancelamento de ' + ref + '?')) return;
+                            if (action === 'cancelar' && status === 'autorizada' && !window.confirm('Cancelar a nota de homologação ' + ref + '?')) return;
+                            const result = panel.find('.thx-nfse-result');
+                            const controls = panel.find('.thx-nfse-action');
+                            controls.prop('disabled',true);
+                            result.text('Consultando a API de homologação…');
+                            const url = new URL(window.location.href);
+                            ['checarnota','reenviar','verificar_nota','thx_nfse_api'].forEach(key => url.searchParams.delete(key));
+                            url.searchParams.set('thx_nfse_api',action);
+                            $.ajax({
+                                url:url.toString(),type:'POST',dataType:'json',
+                                data:{invoice_id:panel.attr('data-invoice'),thx_csrf:panel.attr('data-csrf'),
+                                      reference:ref,reissue:reissue?'1':'0',
+                                      motivo:panel.find('.thx-nfse-reason').val(),justificativa:panel.find('.thx-nfse-text').val()}
+                            }).done(function(data) {
+                                panel.attr('data-status',data.status).attr('data-reference',data.reference);
+                                result.text(data.reference + ' · ' + data.message);
+                                const pdfUrl = new URL(url);
+                                pdfUrl.searchParams.set('thx_nfse_api','pdf');
+                                pdfUrl.searchParams.set('invoice_id',panel.attr('data-invoice'));
+                                panel.find('.thx-nfse-pdf').attr('href',pdfUrl.toString()).prop('hidden',!data.pdf);
+                            }).fail(function(xhr) {
+                                result.text(xhr.responseJSON?.message || 'Falha ao consultar a API. Reabra a fatura e consulte a mesma referência.');
+                            }).always(function() {
+                                controls.prop('disabled',false);
+                                const state = panel.attr('data-status');
+                                panel.find('[data-op="cancelar"]').prop('disabled',!['autorizada','cancelada','cancelamento_pendente'].includes(state));
+                            });
+                        });
 
                         $(document).ready(function() {
                             let paginaFatura = /\\/billing\\/invoice\\/\\d+/.test(window.location.pathname)
