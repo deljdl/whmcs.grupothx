@@ -553,7 +553,8 @@ function testarEnvio($hospedagem, $server)
 
     $senha = $emailsGerenciados[$email]['senha'];
 
-    $dominio = $hospedagem['domain'];
+    $partesRemetente = explode('@', $email);
+    $dominio = count($partesRemetente) === 2 ? $partesRemetente[1] : $hospedagem['domain'];
     $servidorSMTP = $server->hostname;
 
     $dataHora = date('d/m/Y, H:i:s');
@@ -875,11 +876,9 @@ function alterarSenha($hospedagem, $server)
     $emailCompleto = trim($_POST['email']);
     if(!$emailCompleto) die('E-mail inválido');
 
-    $parts = explode('@', $emailCompleto);
-    $user = $parts[0];
     $novaSenha = gerarSenha();
 
-    $retorno = alterarSenhaAPI($hospedagem, $server, $user, $novaSenha);
+    $retorno = alterarSenhaAPI($hospedagem, $server, $emailCompleto, $novaSenha);
     $ok = !empty($retorno['retorno']['cpanelresult']['data'][0]['result']);
 
     if($ok)
@@ -909,11 +908,9 @@ function alterarSenhaLote($hospedagem, $server)
     ob_start();
 
     foreach($emails as $emailCompleto) {
-        $parts = explode('@', $emailCompleto);
-        $user = $parts[0];
         $novaSenha = gerarSenha();
 
-        $retorno = alterarSenhaAPI($hospedagem, $server, $user, $novaSenha);
+        $retorno = alterarSenhaAPI($hospedagem, $server, $emailCompleto, $novaSenha);
         $ok = !empty($retorno['retorno']['cpanelresult']['data'][0]['result']);
 
         if($ok) {
@@ -941,13 +938,17 @@ function alterarSenhaLote($hospedagem, $server)
 
 function alterarSenhaAPI($hospedagem, $server, $email, $senha)
 {
+    $partes = explode('@', $email);
+    $usuario = $partes[0];
+    $dominio = isset($partes[1]) ? $partes[1] : $hospedagem['domain'];
+
     $params = array(
         'cpanel_jsonapi_user'       => $hospedagem['username'],
         'cpanel_jsonapi_apiversion' => 2,
         'cpanel_jsonapi_module'     => 'Email',
         'cpanel_jsonapi_func'       => 'passwdpop',
-        'email'                     => $email,
-        'domain'                    => $hospedagem['domain'],
+        'email'                     => $usuario,
+        'domain'                    => $dominio,
         'password'                  => $senha
     );
     return executarRequisicaoCpanel($server, $params);
@@ -1017,12 +1018,17 @@ function excluirEmailLote($hospedagem, $server)
 
 function excluirEmailAPI($hospedagem, $server, $email)
 {
+    $partes = explode('@', $email);
+    $usuario = $partes[0];
+    $dominio = isset($partes[1]) ? $partes[1] : $hospedagem['domain'];
+
     $params = array(
         'cpanel_jsonapi_user'       => $hospedagem['username'],
         'cpanel_jsonapi_apiversion' => 2,
         'cpanel_jsonapi_module'     => 'Email',
         'cpanel_jsonapi_func'       => 'delpop',
-        'email'                     => $email
+        'email'                     => $usuario,
+        'domain'                    => $dominio
     );
     return executarRequisicaoCpanel($server, $params);
 }
@@ -1176,7 +1182,7 @@ function renderListaEmails($emailsValidos, $countEmails, $percentual, $hospedage
         </div>
 
         <?=renderTabelaEmails($emailsValidos, $hospedagem)?>
-        <?=renderTabelaLimpezaSubdominios($emailsSubdominios)?>
+        <?=renderTabelaLimpezaSubdominios($emailsSubdominios, $hospedagem)?>
 
     </div>
 
@@ -1350,7 +1356,7 @@ function renderTabelaEmails($emails, $hospedagem)
 }
 
 
-function renderTabelaLimpezaSubdominios($dados)
+function renderTabelaLimpezaSubdominios($dados, $hospedagem)
 {
     if(!empty($dados['erro']))
     {
@@ -1367,11 +1373,12 @@ function renderTabelaLimpezaSubdominios($dados)
         return '';
     }
 
+    $emailsGerenciados = getEmailsGerenciados($hospedagem['id']);
     ob_start();
     ?>
     <div id="areaEmailsSubdominios" style="margin-top:25px">
-        <h4>Contas de e-mail em subdomínios <small>Somente limpeza de mensagens</small></h4>
-        <p class="help-block">Estas contas podem ser selecionadas para limpeza. Criação, alteração de senha e exclusão continuam disponíveis apenas na lista principal.</p>
+        <h4>Contas de e-mail em subdomínios</h4>
+        <p class="help-block">As contas abaixo possuem as mesmas opções de gerenciamento da lista principal.</p>
 
         <table id="tabelaEmailsSubdominios" class="table table-condensed table-striped">
             <thead>
@@ -1380,31 +1387,56 @@ function renderTabelaLimpezaSubdominios($dados)
                     <th>E-mail</th>
                     <th>Cota</th>
                     <th>Uso</th>
+                    <th>%</th>
+                    <th width="180"></th>
                 </tr>
             </thead>
             <tbody>
-                <?php foreach($contas as $conta): ?>
+                <?php foreach($contas as $email): ?>
                     <?php
-                        $email = isset($conta['email']) ? strtolower($conta['email']) : '';
-                        $quota = isset($conta['humandiskquota'])
-                            ? $conta['humandiskquota']
-                            : (isset($conta['diskquota']) ? $conta['diskquota'] : '-');
-                        $uso = isset($conta['humandiskused'])
-                            ? $conta['humandiskused']
-                            : (isset($conta['diskused']) ? $conta['diskused'].' MB' : '-');
+                        $endereco = isset($email['email']) ? strtolower($email['email']) : '';
+                        $infoLocal = isset($emailsGerenciados[$endereco]) ? $emailsGerenciados[$endereco] : null;
+                        $temSenhaSalva = !empty($infoLocal['senha']);
+                        $senhaExibicao = $temSenhaSalva ? $infoLocal['senha'] : '';
+                        $textoWhatsApp = $temSenhaSalva
+                            ? getHeaderWhatsApp($hospedagem['domain']) . "*Email:* " . $endereco . "\n*Senha:* " . $senhaExibicao . "\n\n" . getFooterSimpleWhatsApp($hospedagem['domain'])
+                            : '';
 
-                        if($quota === 'None')
+                        $usoEmail = isset($email['humandiskused'])
+                            ? $email['humandiskused']
+                            : (isset($email['diskused']) ? $email['diskused'].' MB' : '-');
+                        $limiteEmail = isset($email['humandiskquota'])
+                            ? $email['humandiskquota']
+                            : (isset($email['diskquota']) ? $email['diskquota'].' MB' : '-');
+                        if($limiteEmail === 'None')
                         {
-                            $quota = '<span style="font-size:25px;line-height:19px">∞</span>';
+                            $limiteEmail = '<span style="font-size:25px;line-height:19px">∞</span>';
                         }
+                        $percentualEmail = isset($email['diskusedpercent']) ? $email['diskusedpercent'] : 0;
+                        $sOut = isset($email['suspended_outgoing']) ? $email['suspended_outgoing'] : 'N/A';
                     ?>
                     <tr>
                         <td>
-                            <input type="checkbox" class="emailCheckboxSubdominioLimpeza" value="<?=htmlspecialchars($email, ENT_QUOTES, 'UTF-8')?>" title="Selecionar para limpeza">
+                            <input type="checkbox" class="emailCheckbox emailCheckboxSubdominioLimpeza" value="<?=htmlspecialchars($endereco, ENT_QUOTES, 'UTF-8')?>" title="Selecionar para ações em massa">
                         </td>
-                        <td><?=htmlspecialchars($email, ENT_QUOTES, 'UTF-8')?></td>
-                        <td><?=$quota?></td>
-                        <td><?=htmlspecialchars($uso, ENT_QUOTES, 'UTF-8')?></td>
+                        <td><?=htmlspecialchars($endereco, ENT_QUOTES, 'UTF-8')?></td>
+                        <td><?=$limiteEmail?></td>
+                        <td><?=htmlspecialchars($usoEmail, ENT_QUOTES, 'UTF-8')?></td>
+                        <td><?=htmlspecialchars((string)$percentualEmail, ENT_QUOTES, 'UTF-8')?>%</td>
+                        <td>
+                            <?php if($sOut == 1): ?>
+                                <button type="button" class="btn btn-xs btn-danger btnStatusEnvio" data-email="<?=htmlspecialchars($endereco, ENT_QUOTES, 'UTF-8')?>" data-status="desbloquear" title="Envio bloqueado — clique para desbloquear"><i class="fa fa-unlock"></i> Desbloquear Envio</button>
+                            <?php else: ?>
+                                <button type="button" class="btn btn-xs btn-success btnStatusEnvio" data-email="<?=htmlspecialchars($endereco, ENT_QUOTES, 'UTF-8')?>" data-status="bloquear" title="Envio ativo — clique para bloquear"><i class="fa fa-ban"></i> Bloquear Envio</button>
+                            <?php endif; ?>
+                        </td>
+                        <td style="text-align:right">
+                            <button class="btn btn-xs btn-primary alterarSenha" data-email="<?=htmlspecialchars($endereco, ENT_QUOTES, 'UTF-8')?>" title="Alterar Senha" data-original-html='<i class="fa fa-pencil"></i>'><i class="fa fa-pencil"></i></button>
+                            <button class="btn btn-xs btn-success btnCopiarIndividual" style="<?=$temSenhaSalva ? '' : 'display:none'?>" data-email="<?=htmlspecialchars($endereco, ENT_QUOTES, 'UTF-8')?>" data-senha="<?=htmlspecialchars($senhaExibicao, ENT_QUOTES, 'UTF-8')?>" data-texto="<?=htmlspecialchars($textoWhatsApp, ENT_QUOTES, 'UTF-8')?>" onclick="copiarTextoSimples(this)" title="Enviar Dados Salvos"><i class="fa fa-whatsapp"></i></button>
+                            <button class="btn btn-xs btn-default btnCopiarSenha" style="<?=$temSenhaSalva ? '' : 'display:none'?>" data-senha="<?=htmlspecialchars($senhaExibicao, ENT_QUOTES, 'UTF-8')?>" title="Copiar apenas a senha"><i class="fa fa-key"></i></button>
+                            <button class="btn btn-xs btn-info btnTestarEnvio" style="<?=$temSenhaSalva ? '' : 'display:none'?>" data-email="<?=htmlspecialchars($endereco, ENT_QUOTES, 'UTF-8')?>" title="Testar envio"><i class="fa fa-paper-plane"></i></button>
+                            <button class="btn btn-xs btn-danger excluirEmail" data-email="<?=htmlspecialchars($endereco, ENT_QUOTES, 'UTF-8')?>" title="Excluir E-mail" data-original-html='<i class="fa fa-trash"></i>'><i class="fa fa-trash"></i></button>
+                        </td>
                     </tr>
                 <?php endforeach; ?>
             </tbody>
@@ -1413,6 +1445,7 @@ function renderTabelaLimpezaSubdominios($dados)
     <?php
     return ob_get_clean();
 }
+
 
 
 function renderFormularioNovoEmail()
@@ -2792,7 +2825,7 @@ $(document).off('click', '.excluirEmail').on('click', '.excluirEmail', function(
 
 // Selecionar Todos
 $(document).off('change', '#selectAll').on('change', '#selectAll', function() {
-    $('.emailCheckbox:visible').prop('checked', $(this).prop('checked'));
+    $('.emailCheckbox:not(.emailCheckboxSubdominioLimpeza):visible').prop('checked', $(this).prop('checked'));
     atualizarContador();
 });
 
@@ -2812,7 +2845,7 @@ $(document).off('click', '.emailCheckboxSubdominioLimpeza').on('click', '.emailC
 // Seleção com Shift + Click e Contador
 var lastChecked = null;
 $(document).off('click', '.emailCheckbox').on('click', '.emailCheckbox', function(e) {
-    var $checkboxes = $('.emailCheckbox:visible');
+    var $checkboxes = $('.emailCheckbox:not(.emailCheckboxSubdominioLimpeza):visible');
 
     if (e.shiftKey && lastChecked) {
         var start = $checkboxes.index(this);
@@ -2899,7 +2932,7 @@ $(document).off('click', '#btnExcluirMassa').on('click', '#btnExcluirMassa', fun
 $(document).off('click', '#btnLimparMensagensMassa').on('click', '#btnLimparMensagensMassa', function(){
 
     var btn = $(this);
-    var selecionados = $('.emailCheckbox:checked, .emailCheckboxSubdominioLimpeza:checked').map(function(){ return $(this).val(); }).get();
+    var selecionados = $('.emailCheckbox:checked').map(function(){ return $(this).val(); }).get();
     var dataCorte = $('#dataCorteEmails').val();
 
     if(selecionados.length === 0)
@@ -2969,7 +3002,7 @@ $(document).off('click', '#btnLimparMensagensMassa').on('click', '#btnLimparMens
 });
 
 function atualizarContador() {
-    var n = $('.emailCheckbox:checked, .emailCheckboxSubdominioLimpeza:checked').length;
+    var n = $('.emailCheckbox:checked').length;
     $('#countSelecionados').text(n);
     if ($('.emailCheckbox:checked').length === 0) $('#selectAll').prop('checked', false);
     if ($('.emailCheckboxSubdominioLimpeza:checked').length === 0) $('#selectAllSubdominios').prop('checked', false);
@@ -2977,7 +3010,7 @@ function atualizarContador() {
 
 $(document).off('click', '#btnCopiarLista').on('click', '#btnCopiarLista', function(){
     var dominio = "<?=$hospedagem['domain']?>";
-    var $visiveis = $('#tabelaEmails tbody tr:visible');
+    var $visiveis = $('#tabelaEmails tbody tr:visible, #tabelaEmailsSubdominios tbody tr:visible');
     var total = $visiveis.length;
     var texto = "📋 *Lista de E-mails @" + dominio + "*\n📋*" + total + " e-mail" + (total !== 1 ? "s" : "") + "*\n\n";
 
@@ -3002,12 +3035,12 @@ $(document).off('click', '#btnCopiarLista').on('click', '#btnCopiarLista', funct
 
 $(document).off('click', '#btnCopiarListaSenhas').on('click', '#btnCopiarListaSenhas', function(){
     var dominio = "<?=$hospedagem['domain']?>";
-    var total = $('#tabelaEmails tbody tr:visible').length;
+    var total = $('#tabelaEmails tbody tr:visible, #tabelaEmailsSubdominios tbody tr:visible').length;
     var encontrados = 0;
     var texto = "";
 
 
-    $('#tabelaEmails tbody tr:visible').each(function(){
+    $('#tabelaEmails tbody tr:visible, #tabelaEmailsSubdominios tbody tr:visible').each(function(){
         var email = $(this).find('td:eq(1)').text().trim();
         var btnWhats = $(this).find('.btnCopiarIndividual');
         var senha = btnWhats.data('senha');
