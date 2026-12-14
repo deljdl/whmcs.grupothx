@@ -143,6 +143,11 @@ function getHeaderWhatsApp($dominio, $acao = 'criado', $quantidade = 1)
             ? "E-mails corporativos @*" . $dominio . "* excluídos"
             : "E-mail corporativo @*" . $dominio . "* excluído";
     }
+    elseif ($acao == 'limpeza') {
+        $texto = $quantidade > 1
+            ? "Limpeza das caixas de e-mail corporativas @*" . $dominio . "* concluída"
+            : "Limpeza da caixa de e-mail corporativa @*" . $dominio . "* concluída";
+    }
     else {
         $texto = $quantidade > 1
             ? "E-mails corporativos @*" . $dominio . "* criados"
@@ -1132,7 +1137,7 @@ function renderListaEmails($emailsValidos, $countEmails, $percentual, $hospedage
 
                     <div class="limpeza-mensagens-controles">
                         <label for="dataCorteEmails">Mensagens anteriores a:</label>
-                        <input type="date" id="dataCorteEmails" class="form-control input-sm" style="width:auto">
+                        <input type="date" id="dataCorteEmails" class="form-control input-sm" style="width:auto" value="<?=date('Y-m-d', strtotime('-1 year'))?>">
                         <button class="btn btn-sm btn-warning" id="btnLimparMensagensMassa"><i class="fa fa-eraser"></i> Limpar mensagens</button>
                     </div>
                 </div>
@@ -1549,6 +1554,21 @@ function erroUapiLimpezaEmails($resultado)
     return 'O cPanel não confirmou a operação.';
 }
 
+function formatarBytesLimpezaEmails($bytes)
+{
+    $unidades = ['B', 'KB', 'MB', 'GB', 'TB'];
+    $bytes = max(0, (float)$bytes);
+    $indice = 0;
+
+    while($bytes >= 1024 && $indice < count($unidades) - 1)
+    {
+        $bytes /= 1024;
+        $indice++;
+    }
+
+    return number_format($bytes, 2, ',', '.') . ' ' . $unidades[$indice];
+}
+
 function limparMensagensLote($hospedagem, $server)
 {
     $emailsRecebidos = isset($_POST['emails']) && is_array($_POST['emails'])
@@ -1623,6 +1643,12 @@ function limparMensagensLote($hospedagem, $server)
     $query = 'BEFORE '.$data->format('d-M-Y');
     $resultados = [];
     $contasProcessadas = 0;
+    $contasComMedicao = 0;
+    $totalPastasProcessadas = 0;
+    $totalMensagensRemovidas = 0;
+    $totalBytesLiberados = 0;
+    $totalUsoFinal = 0;
+    $detalhesWhatsApp = [];
 
     foreach($emails as $email)
     {
@@ -1660,6 +1686,31 @@ function limparMensagensLote($hospedagem, $server)
             continue;
         }
 
+        $totalMensagensAntes = 0;
+        $totalBytesAntes = 0;
+        $medicaoAntesCompleta = true;
+
+        foreach($pastas as $pasta)
+        {
+            if(isset($pasta['messages']))
+            {
+                $totalMensagensAntes += (int)$pasta['messages'];
+            }
+            else
+            {
+                $medicaoAntesCompleta = false;
+            }
+
+            if(isset($pasta['vsize']))
+            {
+                $totalBytesAntes += (int)$pasta['vsize'];
+            }
+            else
+            {
+                $medicaoAntesCompleta = false;
+            }
+        }
+
         $pastasProcessadas = 0;
         $erros = [];
 
@@ -1688,6 +1739,71 @@ function limparMensagensLote($hospedagem, $server)
         }
 
         $sucesso = empty($erros);
+        $medicaoDisponivel = false;
+        $mensagensRemovidas = null;
+        $bytesLiberados = null;
+        $usoFinalBytes = null;
+
+        if($pastasProcessadas > 0)
+        {
+            $paramsDepois = [
+                'cpanel_jsonapi_user'       => strtolower($hospedagem['username']),
+                'cpanel_jsonapi_apiversion' => 3,
+                'cpanel_jsonapi_module'     => 'Mailboxes',
+                'cpanel_jsonapi_func'       => 'get_mailbox_status_list',
+                'account'                   => $email
+            ];
+
+            $consultaDepois = executarAcaoWHM($server, 'cpanel', $paramsDepois);
+
+            if(
+                $medicaoAntesCompleta &&
+                sucessoUapiLimpezaEmails($consultaDepois) &&
+                isset($consultaDepois['retorno']['result']['data']) &&
+                is_array($consultaDepois['retorno']['result']['data'])
+            )
+            {
+                $totalMensagensDepois = 0;
+                $totalBytesDepois = 0;
+                $medicaoDepoisCompleta = true;
+
+                foreach($consultaDepois['retorno']['result']['data'] as $pastaDepois)
+                {
+                    if(isset($pastaDepois['messages']))
+                    {
+                        $totalMensagensDepois += (int)$pastaDepois['messages'];
+                    }
+                    else
+                    {
+                        $medicaoDepoisCompleta = false;
+                    }
+
+                    if(isset($pastaDepois['vsize']))
+                    {
+                        $totalBytesDepois += (int)$pastaDepois['vsize'];
+                    }
+                    else
+                    {
+                        $medicaoDepoisCompleta = false;
+                    }
+                }
+
+                if($medicaoDepoisCompleta)
+                {
+                    $medicaoDisponivel = true;
+                    $mensagensRemovidas = max(0, $totalMensagensAntes - $totalMensagensDepois);
+                    $bytesLiberados = max(0, $totalBytesAntes - $totalBytesDepois);
+                    $usoFinalBytes = $totalBytesDepois;
+
+                    $contasComMedicao++;
+                    $totalMensagensRemovidas += $mensagensRemovidas;
+                    $totalBytesLiberados += $bytesLiberados;
+                    $totalUsoFinal += $usoFinalBytes;
+                }
+            }
+        }
+
+        $totalPastasProcessadas += $pastasProcessadas;
 
         if($sucesso)
         {
@@ -1698,15 +1814,65 @@ function limparMensagensLote($hospedagem, $server)
             'email' => $email,
             'sucesso' => $sucesso,
             'pastas' => $pastasProcessadas,
+            'mensagensRemovidas' => $mensagensRemovidas,
+            'bytesLiberados' => $bytesLiberados,
+            'usoFinalBytes' => $usoFinalBytes,
+            'medicaoDisponivel' => $medicaoDisponivel,
             'mensagem' => $sucesso
                 ? 'Limpeza executada em '.$pastasProcessadas.' pastas.'
                 : implode(' | ', $erros)
         ];
+
+        if($sucesso)
+        {
+            $detalhesWhatsApp[] = $medicaoDisponivel
+                ? '- '.$email.': '.$mensagensRemovidas.' mensagens removidas, '.formatarBytesLimpezaEmails($bytesLiberados).' liberados ('.$pastasProcessadas.' pastas).'
+                : '- '.$email.': limpeza executada em '.$pastasProcessadas.' pastas.';
+        }
+    }
+
+    $htmlWhatsApp = '';
+
+    if(!empty($detalhesWhatsApp))
+    {
+        $totalContas = count($detalhesWhatsApp);
+        $textoWhatsApp = getHeaderWhatsApp($hospedagem['domain'], 'limpeza', $totalContas);
+        $textoWhatsApp .= "*Data da limpeza:* ".date('d/m/Y')."\n";
+        $textoWhatsApp .= "*Critério:* mensagens anteriores a ".$data->format('d/m/Y')."\n";
+        $textoWhatsApp .= "*Contas limpas:* ".$contasProcessadas." de ".count($emails)."\n";
+        $textoWhatsApp .= "*Pastas processadas:* ".$totalPastasProcessadas."\n";
+
+        if($contasComMedicao > 0)
+        {
+            $textoWhatsApp .= "*Mensagens removidas:* ".number_format($totalMensagensRemovidas, 0, ',', '.')."\n";
+            $textoWhatsApp .= "*Espaço liberado:* ".formatarBytesLimpezaEmails($totalBytesLiberados)."\n";
+            $textoWhatsApp .= "*Uso atual nas caixas medidas:* ".formatarBytesLimpezaEmails($totalUsoFinal)."\n";
+
+            if($contasComMedicao < $contasProcessadas)
+            {
+                $textoWhatsApp .= "*Observação:* medição disponível para ".$contasComMedicao." de ".$contasProcessadas." contas limpas.\n";
+            }
+        }
+        else
+        {
+            $textoWhatsApp .= "*Mensagens e espaço liberado:* medição indisponível no retorno da API.\n";
+        }
+
+        $textoWhatsApp .= "\n*Detalhamento:*\n".implode("\n", $detalhesWhatsApp)."\n\n";
+        $textoWhatsApp .= getFooterWhatsApp($hospedagem['domain']);
+
+        $htmlWhatsApp = '<hr><button class="btn btn-success" onclick="copiarWhatsApp(this)"><i class="fa fa-whatsapp"></i> Copiar WhatsApp</button>'
+            .'<textarea id="textoWhatsApp">'.htmlspecialchars($textoWhatsApp, ENT_QUOTES, 'UTF-8').'</textarea>';
     }
 
     responderLimpezaEmails([
         'sucesso' => $contasProcessadas === count($emails),
         'contasProcessadas' => $contasProcessadas,
+        'totalPastasProcessadas' => $totalPastasProcessadas,
+        'mensagensRemovidas' => $totalMensagensRemovidas,
+        'bytesLiberados' => $totalBytesLiberados,
+        'contasComMedicao' => $contasComMedicao,
+        'htmlWhatsApp' => $htmlWhatsApp,
         'resultados' => $resultados
     ]);
 }
@@ -2534,6 +2700,7 @@ $(document).off('click', '#btnLimparMensagensMassa').on('click', '#btnLimparMens
 
             html += '</ul></div>';
             $('#resultadoEmails').html(html);
+            $('#areaWhatsApp').html(retorno.htmlWhatsApp || '');
 
             if(retorno.contasProcessadas > 0)
             {
