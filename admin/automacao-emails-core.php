@@ -2850,7 +2850,7 @@ $(document).off('click', '.emailCheckboxSubdominioLimpeza').on('click', '.emailC
 
 // Seleção com Shift + Click e Contador
 var lastChecked = null;
-$(document).off('click', '.emailCheckbox').on('click', '.emailCheckbox', function(e) {
+$(document).off('click', '.emailCheckbox:not(.emailCheckboxSubdominioLimpeza)').on('click', '.emailCheckbox:not(.emailCheckboxSubdominioLimpeza)', function(e) {
     var $checkboxes = $('.emailCheckbox:not(.emailCheckboxSubdominioLimpeza):visible');
 
     if (e.shiftKey && lastChecked) {
