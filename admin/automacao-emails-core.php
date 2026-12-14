@@ -888,7 +888,7 @@ function alterarSenha($hospedagem, $server)
         header('Content-Type: application/json');
         ob_start();
         echo '<h4>Sucesso: '.$emailCompleto.'</h4><pre>'; print_r($retorno); echo '</pre>';
-        echo json_encode(['status' => 'OK', 'texto' => $texto, 'debug' => ob_get_clean()]);
+        echo json_encode(['status' => 'OK', 'texto' => $texto, 'senha' => $novaSenha, 'debug' => ob_get_clean()]);
         exit;
     }
 
@@ -1389,6 +1389,7 @@ function renderTabelaLimpezaSubdominios($dados, $hospedagem)
                     <th>Uso</th>
                     <th>%</th>
                     <th width="180"></th>
+                    <th width="150"></th>
                 </tr>
             </thead>
             <tbody>
@@ -2777,6 +2778,10 @@ $(document).off('click', '.alterarSenha').on('click', '.alterarSenha', function(
                 btn.siblings('.btnCopiarIndividual')
                    .attr('data-texto', retorno.texto)
                    .show();
+                btn.siblings('.btnCopiarSenha')
+                   .attr('data-senha', retorno.senha)
+                   .show();
+                btn.siblings('.btnTestarEnvio').show();
                 $('#resultadoEmails').html(retorno.debug);
             } else {
                 $('#resultadoEmails').html(retorno.html || retorno);
