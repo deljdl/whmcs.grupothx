@@ -1795,10 +1795,13 @@ function limparMensagensLote($hospedagem, $server)
                     $bytesLiberados = max(0, $totalBytesAntes - $totalBytesDepois);
                     $usoFinalBytes = $totalBytesDepois;
 
-                    $contasComMedicao++;
-                    $totalMensagensRemovidas += $mensagensRemovidas;
-                    $totalBytesLiberados += $bytesLiberados;
-                    $totalUsoFinal += $usoFinalBytes;
+                    if($sucesso)
+                    {
+                        $contasComMedicao++;
+                        $totalMensagensRemovidas += $mensagensRemovidas;
+                        $totalBytesLiberados += $bytesLiberados;
+                        $totalUsoFinal += $usoFinalBytes;
+                    }
                 }
             }
         }
@@ -1826,7 +1829,7 @@ function limparMensagensLote($hospedagem, $server)
         if($sucesso)
         {
             $detalhesWhatsApp[] = $medicaoDisponivel
-                ? '- '.$email.': '.$mensagensRemovidas.' mensagens removidas, '.formatarBytesLimpezaEmails($bytesLiberados).' liberados ('.$pastasProcessadas.' pastas).'
+                ? '- '.$email.': '.$mensagensRemovidas.' mensagens removidas, aproximadamente '.formatarBytesLimpezaEmails($bytesLiberados).' liberados ('.$pastasProcessadas.' pastas).'
                 : '- '.$email.': limpeza executada em '.$pastasProcessadas.' pastas.';
         }
     }
@@ -1842,10 +1845,15 @@ function limparMensagensLote($hospedagem, $server)
         $textoWhatsApp .= "*Contas limpas:* ".$contasProcessadas." de ".count($emails)."\n";
         $textoWhatsApp .= "*Pastas processadas:* ".$totalPastasProcessadas."\n";
 
+        if($contasProcessadas < count($emails))
+        {
+            $textoWhatsApp .= "*Contas com pendências:* ".(count($emails) - $contasProcessadas)."\n";
+        }
+
         if($contasComMedicao > 0)
         {
             $textoWhatsApp .= "*Mensagens removidas:* ".number_format($totalMensagensRemovidas, 0, ',', '.')."\n";
-            $textoWhatsApp .= "*Espaço liberado:* ".formatarBytesLimpezaEmails($totalBytesLiberados)."\n";
+            $textoWhatsApp .= "*Espaço liberado (estimado):* ".formatarBytesLimpezaEmails($totalBytesLiberados)."\n";
             $textoWhatsApp .= "*Uso atual nas caixas medidas:* ".formatarBytesLimpezaEmails($totalUsoFinal)."\n";
 
             if($contasComMedicao < $contasProcessadas)
