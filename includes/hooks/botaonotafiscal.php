@@ -490,9 +490,12 @@ no valor de *R$ {$dadosCliente[0]->total}* já foi emitida e enviada aqui e *em 
                             const action = clicked.attr('data-op');
                             const status = panel.attr('data-status');
                             const ref = panel.attr('data-reference');
+                            const environment = panel.attr('data-environment');
+                            const production = environment === 'producao';
                             const reissue = action === 'emitir' && status === 'cancelada';
-                            if (reissue && !window.confirm('Solicitar reemissão em homologação após o cancelamento de ' + ref + '?')) return;
-                            if (action === 'cancelar' && status === 'autorizada' && !window.confirm('Cancelar a nota de homologação ' + ref + '?')) return;
+                            if (production && !window.confirm(action === 'emitir' ? 'Emitir NFS-e REAL em produção?' : 'Cancelar NFS-e REAL em produção?')) return;
+                            if (!production && reissue && !window.confirm('Solicitar reemissão em homologação após o cancelamento de ' + ref + '?')) return;
+                            if (!production && action === 'cancelar' && status === 'autorizada' && !window.confirm('Cancelar a nota de homologação ' + ref + '?')) return;
                             const result = panel.find('.thx-nfse-result');
                             const controls = panel.find('.thx-nfse-action');
                             controls.prop('disabled',true);
@@ -500,13 +503,13 @@ no valor de *R$ {$dadosCliente[0]->total}* já foi emitida e enviada aqui e *em 
                             clicked.empty()
                                 .append('<i class="fas fa-spinner fa-spin" aria-hidden="true"></i>')
                                 .append(document.createTextNode(' Aguarde…'));
-                            result.text('Consultando a API de homologação…');
+                            result.text('Consultando a API de NFS-e…');
                             const url = new URL(panel.attr('data-endpoint'),window.location.origin);
                             url.searchParams.set('thx_nfse_api',action);
                             $.ajax({
                                 url:url.toString(),type:'POST',dataType:'json',
                                 data:{invoice_id:panel.attr('data-invoice'),token:panel.attr('data-csrf'),
-                                      reference:ref,reissue:reissue?'1':'0',
+                                      reference:ref,reissue:reissue?'1':'0',ambiente:environment,confirmar_producao:production?'1':'0',
                                       motivo:panel.find('.thx-nfse-reason').val(),justificativa:panel.find('.thx-nfse-text').val()}
                             }).done(function(data) {
                                 panel.attr('data-status',data.status).attr('data-reference',data.reference);
@@ -519,6 +522,7 @@ no valor de *R$ {$dadosCliente[0]->total}* já foi emitida e enviada aqui e *em 
                                 const pdfUrl = new URL(url);
                                 pdfUrl.searchParams.set('thx_nfse_api','pdf');
                                 pdfUrl.searchParams.set('invoice_id',panel.attr('data-invoice'));
+                                pdfUrl.searchParams.set('ambiente',environment);
                                 panel.find('.thx-nfse-pdf').attr('href',pdfUrl.toString()).prop('hidden',!data.pdf);
                             }).fail(function(xhr,reason) {
                                 const code = xhr.status ? 'HTTP ' + xhr.status : 'sem resposta HTTP';

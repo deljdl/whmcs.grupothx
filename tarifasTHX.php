@@ -106,6 +106,12 @@ function getNotaFiscal($idFatura, $class='btn-copy btn-nota', $style = 'display:
     if (!file_exists($path)) {
         return '';
     }
+    try {
+        if (ThxNfseHomologacao::legacyTestPdf((int)$idFatura)) return '';
+    } catch (\Throwable $e) {
+        error_log('THX NFS-e: não foi possível conferir o ambiente do PDF na cobrança.');
+        return '';
+    }
 
     $url = rtrim(HTTP_WHMCS, '/') . '/thx/notasfiscais/' . $arquivo;
 
@@ -1506,6 +1512,28 @@ final class ThxNfseHomologacao
 {
     const TABLE = 'mod_thx_nfse_homolog';
     const ENDPOINT = 'https://nfse.grupothx.com.br/api.php';
+    private static string $ambiente = 'homologacao';
+
+    public static function table(): string
+    {
+        return self::$ambiente === 'producao' ? 'mod_thx_nfse_producao' : self::TABLE;
+    }
+
+    public static function setEnvironment(string $ambiente): void
+    {
+        if (!in_array($ambiente,['homologacao','producao'],true)) {
+            throw new \DomainException('Ambiente da NFS-e indisponível. Reabra o modal.');
+        }
+        self::$ambiente = $ambiente;
+    }
+
+    public static function environment(): array
+    {
+        [$http,$reply] = self::request(['acao'=>'ambiente']);
+        if ($http !== 200 || !in_array($reply['ambiente'] ?? '',['homologacao','producao'],true)
+            || !is_bool($reply['pronto'] ?? null)) return ['ambiente'=>'','pronto'=>false];
+        return $reply;
+    }
 
     public static function isAdmin(array $vars): bool
     {
@@ -1532,7 +1560,7 @@ final class ThxNfseHomologacao
         return $invoice;
     }
 
-    public static function directory(bool $create = false): string
+    public static function directory(bool $create = false, ?string $ambiente = null): string
     {
         if (!function_exists('curl_init') || !function_exists('mb_strlen')) {
             throw new \DomainException('Habilite cURL e mbstring no PHP do WHMCS.');
@@ -1542,7 +1570,7 @@ final class ThxNfseHomologacao
         if (!$root || !$web || dirname($web) === $web) {
             throw new \DomainException('Não foi possível identificar a raiz web para guardar o PDF de teste.');
         }
-        $path = dirname($web).'/.whmcs-nfse-homologacao-'.substr(hash('sha256',$root),0,12);
+        $path = dirname($web).'/.whmcs-nfse-'.($ambiente ?? self::$ambiente).'-'.substr(hash('sha256',$root),0,12);
         $outside = static fn(string $dir): bool => $dir !== $root && $dir !== $web
             && strpos($dir,$root.'/') !== 0 && strpos($dir,$web.'/') !== 0;
         if ($create && $outside($path) && !file_exists($path) && !is_link($path)) @mkdir($path,0700);
@@ -1556,13 +1584,13 @@ final class ThxNfseHomologacao
 
     public static function lookup(int $id): ?object
     {
-        if (!Capsule::schema()->hasTable(self::TABLE)) return null;
-        return Capsule::table(self::TABLE)->where('invoice_id', $id)->orderBy('revision', 'desc')->first();
+        if (!Capsule::schema()->hasTable(self::table())) return null;
+        return Capsule::table(self::table())->where('invoice_id', $id)->orderBy('revision', 'desc')->first();
     }
 
     public static function initTable(): void
     {
-        Capsule::connection()->statement('CREATE TABLE IF NOT EXISTS '.self::TABLE.' (
+        Capsule::connection()->statement('CREATE TABLE IF NOT EXISTS '.self::table().' (
             reference VARCHAR(100) CHARACTER SET ascii NOT NULL PRIMARY KEY,
             invoice_id BIGINT UNSIGNED NOT NULL,
             revision INT UNSIGNED NOT NULL,
@@ -1576,7 +1604,7 @@ final class ThxNfseHomologacao
 
     public static function patch(string $ref, array $values): void
     {
-        Capsule::table(self::TABLE)->where('reference', $ref)->update($values);
+        Capsule::table(self::table())->where('reference', $ref)->update($values);
     }
 
     public static function payload(object $invoice, string $ref): string
@@ -1632,10 +1660,11 @@ final class ThxNfseHomologacao
     {
         $buffer = '';
         $max = $pdf ? 15*1024*1024 : 256*1024;
+        $discovery = ($params['acao'] ?? '') === 'ambiente' && $body === null;
         $url = self::ENDPOINT.($params ? '?'.http_build_query($params, '', '&', PHP_QUERY_RFC3986) : '');
         $ch = curl_init($url);
         curl_setopt_array($ch, [
-            CURLOPT_CONNECTTIMEOUT=>5, CURLOPT_TIMEOUT=>$pdf ? 40 : 15,
+            CURLOPT_CONNECTTIMEOUT=>$discovery ? 3 : 5, CURLOPT_TIMEOUT=>$discovery ? 6 : ($pdf ? 40 : 15),
             CURLOPT_FOLLOWLOCATION=>false, CURLOPT_SSL_VERIFYPEER=>true, CURLOPT_SSL_VERIFYHOST=>2,
             CURLOPT_WRITEFUNCTION=>static function ($handle, string $chunk) use (&$buffer,$max): int {
                 if (strlen($buffer)+strlen($chunk)>$max) return 0;
@@ -1643,11 +1672,13 @@ final class ThxNfseHomologacao
                 return strlen($chunk);
             },
         ]);
+        $headers = $discovery ? [] : ['X-THX-NFSE-Ambiente: '.self::$ambiente];
         if ($body !== null) {
+            $headers[] = 'Content-Type: application/json';
             curl_setopt($ch, CURLOPT_POST, true);
             curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
-            curl_setopt($ch, CURLOPT_HTTPHEADER, ['Content-Type: application/json']);
         }
+        curl_setopt($ch,CURLOPT_HTTPHEADER,$headers);
         $sent = curl_exec($ch);
         $http = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $type = (string)curl_getinfo($ch, CURLINFO_CONTENT_TYPE);
@@ -1677,12 +1708,12 @@ final class ThxNfseHomologacao
         if (!in_array($http,[200,202,422],true) || !in_array($status,[
             'autorizada','cancelada','reservada','pendente','enviando','cancelamento_pendente','rejeitada',
         ],true) || ($data['referencia'] ?? '') !== $ref || ($data['origem'] ?? '') !== 'whmcs') return null;
-        if (isset($data['ambiente']) && $data['ambiente'] !== 'homologacao') {
-            throw new \DomainException('Resposta fora da homologação. Operação interrompida.');
+        if (isset($data['ambiente']) && $data['ambiente'] !== self::$ambiente) {
+            throw new \DomainException('Resposta de outro ambiente. Operação interrompida.');
         }
         $key = $data['chave'] ?? null;
         if (in_array($status,['autorizada','cancelada'],true)
-            && ($http !== 200 || ($data['sucesso'] ?? false) !== true || ($data['ambiente'] ?? '') !== 'homologacao'
+            && ($http !== 200 || ($data['sucesso'] ?? false) !== true || ($data['ambiente'] ?? '') !== self::$ambiente
                 || !is_string($key) || !preg_match('/^[0-9]{9}[0-9A-Z]{14}[0-9]{22}[0-9A-Z]{4}[0-9]$/D',$key))) return null;
         return [$status,$key];
     }
@@ -1712,7 +1743,7 @@ final class ThxNfseHomologacao
         $rows = Capsule::table(self::TABLE)->where('invoice_id',$id)->get(['reference','access_key']);
         if (!$rows->count()) return false;
         try {
-            $dir = self::directory();
+            $dir = self::directory(false,'homologacao');
         } catch (\DomainException $e) {
             // Sem o arquivo privado para comparar, não reenvie uma possível nota de teste.
             foreach ($rows as $row) if (!empty($row->access_key)) return true;
@@ -1766,7 +1797,7 @@ final class ThxNfseHomologacao
         $ok = false;
         try {
             $length = filesize($source);
-            $ok = $length > 0 && @chmod($dest,0600) && stream_copy_to_stream($input,$output) === $length && fflush($output);
+            $ok = $length > 0 && @chmod($dest,self::$ambiente==='producao' ? 0644 : 0600) && stream_copy_to_stream($input,$output) === $length && fflush($output);
         } finally {
             fclose($input);
             fclose($output);
@@ -1807,9 +1838,17 @@ final class ThxNfseHomologacao
     public static function operate(object $invoice,string $dir,string $op,array $input): array
     {
         $id = (int)$invoice->id;
+        if ($op==='emitir' && self::$ambiente==='producao') {
+            $status = Capsule::table('tblinvoices')->where('id',$id)->value('status');
+            $cancelled = ['cancelled','canceled'];
+            $orderCancelled = Capsule::table('tblorders')->where('invoiceid',$id)->whereIn('status',['Cancelled','Canceled'])->exists();
+            if (!is_string($status) || in_array(strtolower($status),$cancelled,true) || $orderCancelled) {
+                throw new \DomainException('Fatura ou pedido cancelado. Nenhuma nota foi solicitada.');
+            }
+        }
         self::initTable();
         $pdo = Capsule::connection()->getPdo();
-        $lock = 'thx-nfse-'.substr(hash('sha256',Capsule::connection()->getDatabaseName().':'.$id),0,48);
+        $lock = 'thx-nfse-'.substr(hash('sha256',Capsule::connection()->getDatabaseName().':'.self::$ambiente.':'.$id),0,48);
         $stmt = $pdo->prepare('SELECT GET_LOCK(?, 0)');
         $stmt->execute([$lock]);
         $granted = (int)$stmt->fetchColumn() === 1;
@@ -1817,9 +1856,9 @@ final class ThxNfseHomologacao
         if (!$granted) throw new \DomainException('Já existe uma operação em andamento para esta fatura.');
         try {
             $row = self::lookup($id);
-            if (!$row && $op === 'cancelar') throw new \DomainException('Não há nota de teste local para cancelar. Consulte pelo botão Emitir via API.');
+            if (!$row && $op === 'cancelar') throw new \DomainException('Não há nota emitida por esta integração para cancelar. Consulte pelo botão Emitir via API.');
             if (!$row && is_file(ROOT_WHMCS.'/thx/notasfiscais/'.md5(NOTAS_TOKEN.$id).'.pdf')) {
-                throw new \DomainException('A fatura já tem um PDF no fluxo antigo. Use outra fatura de exemplo para evitar duplicidade.');
+                throw new \DomainException('A fatura já tem um PDF no fluxo antigo. Confirme o histórico antes de tentar emitir outra nota.');
             }
             $revision = (int)($row->revision ?? 0);
             $ref = $row->reference ?? 'fatura-'.$id;
@@ -1839,7 +1878,7 @@ final class ThxNfseHomologacao
             if ($op === 'cancelar') return self::cancelNote($dir,$row,$remote,$found,$input);
             $new = !$row;
             if ($new && $found) {
-                Capsule::table(self::TABLE)->insert(['reference'=>$ref,'invoice_id'=>$id,'revision'=>$revision,'fiscal_status'=>$found[0]]);
+                Capsule::table(self::table())->insert(['reference'=>$ref,'invoice_id'=>$id,'revision'=>$revision,'fiscal_status'=>$found[0]]);
                 return self::applyResult($dir,$ref,$found,self::describe($remote));
             }
             if ($row && $found && !in_array($found[0],['reservada','pendente'],true)) {
@@ -1858,7 +1897,7 @@ final class ThxNfseHomologacao
                 throw new \DomainException('Não é possível repetir esta emissão. Nenhuma referência nova foi criada.');
             }
             $body = $row->payload ?? self::payload($invoice,$ref);
-            if ($new) Capsule::table(self::TABLE)->insert(['reference'=>$ref,'invoice_id'=>$id,'revision'=>$revision,'payload'=>$body,'fiscal_status'=>'reservada']);
+            if ($new) Capsule::table(self::table())->insert(['reference'=>$ref,'invoice_id'=>$id,'revision'=>$revision,'payload'=>$body,'fiscal_status'=>'reservada']);
             $reply = self::request([],$body);
             $result = self::readResult($reply,$ref);
             if ($result) return self::applyResult($dir,$ref,$result,self::describe($reply));
@@ -1944,6 +1983,19 @@ final class ThxNfseHomologacao
                 http_response_code(403);
                 throw new \DomainException('A validação de segurança do WHMCS não conferiu. Atualize a fatura e reabra o modal.');
             }
+            $ambiente = ($op==='pdf' ? $_GET : $_POST)['ambiente'] ?? 'homologacao';
+            if (!is_string($ambiente)) throw new \DomainException('Ambiente inválido.');
+            self::setEnvironment($ambiente);
+            if ($op !== 'pdf') {
+                $state = self::environment();
+                if ($state['ambiente']!==$ambiente) {
+                    throw new \DomainException('O ambiente da NFS-e mudou ou está indisponível. Reabra o modal; nenhuma operação fiscal foi solicitada.');
+                }
+                if (!$state['pronto']) throw new \DomainException('Produção ainda não validada. Nenhuma operação fiscal foi solicitada.');
+                if ($ambiente==='producao' && ($_POST['confirmar_producao']??'')!=='1') {
+                    throw new \DomainException('Confirme a operação de produção no modal.');
+                }
+            }
             $step = 'carregar fatura';
             $invoice = self::invoice($id);
             $step = 'acessar pasta do PDF';
@@ -1956,7 +2008,7 @@ final class ThxNfseHomologacao
                     throw new \DomainException('PDF de teste indisponível.');
                 }
                 header('Content-Type: application/pdf');
-                header('Content-Disposition: attachment; filename="homologacao-'.$row->reference.'-'.$row->fiscal_status.'.pdf"');
+                header('Content-Disposition: attachment; filename="'.self::$ambiente.'-'.$row->reference.'-'.$row->fiscal_status.'.pdf"');
                 while (ob_get_level() >= $buffer) {
                     if (!ob_end_clean()) break;
                 }
@@ -1980,15 +2032,28 @@ final class ThxNfseHomologacao
     {
         if (!self::isAdmin($vars) || $id < 1) return '';
         $row = null;
+        $api = ['ambiente'=>'','pronto'=>false];
         try {
-            $row = self::lookup($id);
+            $api = self::environment();
+            if ($api['ambiente']!=='') {
+                self::setEnvironment($api['ambiente']);
+                $row = self::lookup($id);
+            }
         } catch (\Throwable $e) {
             error_log('THX NFS-e homologação: falha ao carregar o histórico.');
         }
         $esc = static fn(string $v): string => htmlspecialchars($v,ENT_QUOTES,'UTF-8');
         $status = $esc($row->fiscal_status ?? 'não emitida');
+        $ambiente = $esc($api['ambiente']);
+        $production = $ambiente === 'producao';
+        $title = $production ? 'NFS-e via API (Produção)' : 'NFS-e via API (Homologação)';
+        $subtitle = !$api['pronto'] ? 'Ambiente não disponível ou ainda não validado. Nenhuma ação fiscal será executada.'
+            : ($production ? 'Operações manuais com validade fiscal. Nenhum envio automático.' : 'Sem validade fiscal. Nenhum aviso é enviado ao cliente.');
+        $emitLabel = $production ? 'Emitir via API (Produção)' : 'Emitir via API (Teste)';
+        $cancelLabel = $production ? 'Cancelar via API (Produção)' : 'Cancelar via API (Teste)';
+        $emitDisabled = $api['pronto'] ? '' : ' disabled';
         $ref = $esc($row->reference ?? '');
-        $cancelDisabled = in_array($status,['autorizada','cancelada','cancelamento_pendente'],true) ? '' : ' disabled';
+        $cancelDisabled = $api['pronto'] && in_array($status,['autorizada','cancelada','cancelamento_pendente'],true) ? '' : ' disabled';
         $pdf = false;
         if ($row && !$row->cancel_payload && in_array($status,['autorizada','cancelada'],true)) {
             try {
@@ -2001,13 +2066,13 @@ final class ThxNfseHomologacao
         $adminPath = trim((string)parse_url(HTTP_WHMCS_ADMIN,PHP_URL_PATH),'/');
         $route = '/'.($adminPath !== '' ? $adminPath.'/' : '').'index.php';
         $endpoint = $esc($route);
-        $pdfLink = $esc($route.'?'.http_build_query(['thx_nfse_api'=>'pdf','invoice_id'=>$id]));
+        $pdfLink = $esc($route.'?'.http_build_query(['thx_nfse_api'=>'pdf','invoice_id'=>$id,'ambiente'=>$ambiente]));
         $csrf = $esc(self::adminToken());
         return <<<HTML
     <div class="col-md-12" style="margin:0 0 15px">
-      <div class="alert alert-info thx-nfse-homolog" data-invoice="$id" data-endpoint="$endpoint" data-csrf="$csrf" data-status="$status" data-reference="$ref">
-        <strong>NFS-e via API (Homologação)</strong>
-        <p>Sem validade fiscal. Nenhum aviso é enviado ao cliente.</p>
+      <div class="alert alert-info thx-nfse-homolog" data-invoice="$id" data-environment="$ambiente" data-endpoint="$endpoint" data-csrf="$csrf" data-status="$status" data-reference="$ref">
+        <strong>$title</strong>
+        <p>$subtitle</p>
         <p class="thx-nfse-result" role="status">Situação: $status.</p>
         <label>Motivo do cancelamento
           <select class="form-control thx-nfse-reason"><option value="">Selecione</option><option value="1">Erro na emissão</option><option value="2">Serviço não prestado</option><option value="9">Outros</option></select>
@@ -2015,9 +2080,9 @@ final class ThxNfseHomologacao
         <label style="display:block">Justificativa do cancelamento
           <textarea class="form-control thx-nfse-text" rows="2" maxlength="255"></textarea>
         </label>
-        <button class="btn btn-primary thx-nfse-action" data-op="emitir" type="button">Emitir via API (Teste)</button>
-        <button class="btn btn-danger thx-nfse-action" data-op="cancelar" type="button"$cancelDisabled>Cancelar via API (Teste)</button>
-        <a class="thx-nfse-pdf" href="$pdfLink"$hidden>Baixar PDF de teste</a>
+        <button class="btn btn-primary thx-nfse-action" data-op="emitir" type="button"$emitDisabled>$emitLabel</button>
+        <button class="btn btn-danger thx-nfse-action" data-op="cancelar" type="button"$cancelDisabled>$cancelLabel</button>
+        <a class="thx-nfse-pdf" href="$pdfLink"$hidden>Baixar PDF</a>
       </div>
     </div>
     HTML;
