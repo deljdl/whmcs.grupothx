@@ -33,6 +33,7 @@ add_hook('AdminAreaHeaderOutput', 1, function($vars)
 
 
     $pathSavedPdfNota = false;
+    $notaHomologacao = false;
     if ($vars['filename'] == 'invoices' || $vars['filename'] == 'clientsinvoices' || (isset($vars['pageicon']) && $vars['pageicon'] == 'invoices') || preg_match('~/billing/invoice/[0-9]+/?~', $_SERVER['REQUEST_URI'] ?? ''))
     {
         ## chamada segura cli e http do tarifasTHX
@@ -50,13 +51,15 @@ add_hook('AdminAreaHeaderOutput', 1, function($vars)
         if(! empty($_GET['checarnota']))
         {
             header('Cache-Control: no-store');
-            $idFaturaParaEnvio = $_GET['checarnota'];
-            $arquivoName = md5(NOTAS_TOKEN.$idFaturaParaEnvio).'.pdf';
-            $pathSavedPdfNota = ROOT_WHMCS.'/thx/notasfiscais/'.$arquivoName;
-
-            if (!empty($_GET['reenviar']) && file_exists($pathSavedPdfNota)) {
-                // Reenvia o PDF já salvo, sem exigir novo upload.
+            $idFaturaParaEnvio = filter_var($_GET['checarnota'], FILTER_VALIDATE_INT, ['options'=>['min_range'=>1]]);
+            if (!$idFaturaParaEnvio) {
+                http_response_code(400);
+                die('<div class="errorbox">Fatura inválida.</div>');
             }
+            $pathSavedPdfNota = ThxNfseHomologacao::legacyPath($idFaturaParaEnvio);
+            $arquivoName = basename($pathSavedPdfNota);
+            $notaHomologacao = is_file($pathSavedPdfNota) && ThxNfseHomologacao::legacyTestPdf($idFaturaParaEnvio);
+            $sufixoNota = $notaHomologacao ? ' de homologação' : '';
 
             $blocoGerarNota = '
             <div class="col-md-12" style="margin-bottom:15px;">
@@ -76,12 +79,6 @@ add_hook('AdminAreaHeaderOutput', 1, function($vars)
                 </div>
             </div>'.ThxNfseHomologacao::panel($vars,(int)$idFaturaParaEnvio);
 
-            if (is_file($pathSavedPdfNota) && ThxNfseHomologacao::legacyTestPdf((int)$idFaturaParaEnvio))
-            {
-                // O fluxo de teste pode enviá-lo pelo Invoice Created, sem passar pelo botão manual.
-                die('<div class="row"><div class="col-md-12"><p class="alert alert-success">PDF de homologação disponível. Esta nota não tem validade fiscal.</p></div>'.$blocoGerarNota.'</div>');
-            }
-
             if(file_exists($pathSavedPdfNota))
             {
                 if (empty($_GET['reenviar']))
@@ -94,14 +91,14 @@ add_hook('AdminAreaHeaderOutput', 1, function($vars)
 
                             <h4 style="margin-top:0;">
                                 <i class="fas fa-check-circle text-success"></i>
-                                Nota já enviada
+                                Nota fiscal'.$sufixoNota.' disponível
                             </h4>
 
                             <p style="margin-bottom:15px;">
-                                A nota <strong>#'.$_GET['checarnota'].'</strong> já foi enviada.
+                                Reenvie o PDF da fatura <strong>#'.$idFaturaParaEnvio.'</strong> sem emitir outra nota.
                             </p>
 
-                            <a class="btn btn-primary" href="'.urlAtual().'&reenviar=true">
+                            <a class="btn btn-primary" href="'.htmlspecialchars(urlAtual().'&reenviar=true',ENT_QUOTES,'UTF-8').'">
                                 <i class="fas fa-file-invoice" style="margin-right:5px;"></i>
                                 Reenviar a mesma nota
                             </a>
@@ -114,11 +111,11 @@ add_hook('AdminAreaHeaderOutput', 1, function($vars)
 
                             <h4 style="margin-top:0;">
                                 <i class="fas fa-file-pdf text-success"></i>
-                                Nota enviada
+                                Visualizar nota fiscal'.$sufixoNota.'
                             </h4>
 
                             <p style="margin-bottom:15px;">
-                                Visualizar a nota fiscal já enviada.
+                                Abrir o PDF já salvo.
                             </p>
 
                             <a class="btn btn-success" target="_blank" href="'.rtrim(HTTP_WHMCS, '/').'/thx/notasfiscais/'.$arquivoName.'">
@@ -165,6 +162,7 @@ add_hook('AdminAreaHeaderOutput', 1, function($vars)
 
         if(!empty($_FILES['notafiscal']))
         {
+            $notaHomologacao = false;
             $idFaturaParaEnvio = $_POST['iddafatura'];
             $arquivoName = md5(NOTAS_TOKEN.$idFaturaParaEnvio).'.pdf';
             $pathSavedPdfNota = ROOT_WHMCS.'/thx/notasfiscais/'.$arquivoName;
@@ -189,7 +187,7 @@ add_hook('AdminAreaHeaderOutput', 1, function($vars)
 
         if ($pathSavedPdfNota) {
             try {
-                $resultado = thxEnviarNotaFiscal((int)$idFaturaParaEnvio, $pathSavedPdfNota);
+                $resultado = thxEnviarNotaFiscal((int)$idFaturaParaEnvio, $pathSavedPdfNota, $notaHomologacao);
                 if (!$resultado['email']) {
                     die('<div class="errorbox">Não foi possível enviar o e-mail com a nota fiscal. O PDF foi preservado.</div>');
                 }

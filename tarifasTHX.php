@@ -2203,7 +2203,7 @@ final class ThxNfseHomologacao
         $production = $ambiente === 'producao';
         $title = $production ? 'NFS-e via API' : 'NFS-e via API (Homologação)';
         $subtitle = !$api['pronto'] ? 'Ambiente não disponível ou ainda não validado. Nenhuma ação fiscal será executada.'
-            : ($production ? 'Operações manuais com validade fiscal. Nenhum envio automático.' : 'Sem validade fiscal. Nenhum aviso é enviado ao cliente.');
+            : ($production ? 'Operações manuais com validade fiscal. Nenhum envio automático.' : 'Nota de teste, sem validade fiscal.');
         $emitLabel = $production ? 'Emitir NFS-e' : 'Emitir via API (Teste)';
         $cancelLabel = $production ? 'Cancelar NFS-e' : 'Cancelar via API (Teste)';
         $emitDisabled = $api['pronto'] ? '' : ' disabled';
