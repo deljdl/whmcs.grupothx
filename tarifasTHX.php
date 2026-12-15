@@ -1567,6 +1567,13 @@ final class ThxNfseHomologacao
         }
         $root = realpath(ROOT_WHMCS);
         $web = !empty($_SERVER['DOCUMENT_ROOT']) ? realpath((string)$_SERVER['DOCUMENT_ROOT']) : false;
+        // No cron não existe DOCUMENT_ROOT. Reutilize só a pasta de homologação que
+        // o painel web já criou ao lado da raiz do WHMCS. Nunca a crie via CLI.
+        if (!$web && $root && PHP_SAPI === 'cli' && self::$ambiente === 'homologacao'
+            && ($ambiente === null || $ambiente === 'homologacao')) {
+            $web = $root;
+            $create = false;
+        }
         if (!$root || !$web || dirname($web) === $web) {
             throw new \DomainException('Não foi possível identificar a raiz web para guardar o PDF de teste.');
         }
@@ -1810,7 +1817,7 @@ final class ThxNfseHomologacao
         if (!$ok) throw new \DomainException('Falha ao salvar o PDF no caminho usado pelo WHMCS.');
     }
 
-    public static function applyResult(string $dir,string $ref,array $result, ?string $message = null): array
+    public static function applyResult(string $dir,string $ref,array $result, ?string $message = null, bool $publishLegacy = true): array
     {
         [$status,$key] = $result;
         $patch = ['fiscal_status'=>$status];
@@ -1822,12 +1829,12 @@ final class ThxNfseHomologacao
         $msg = $message ?? 'Situação fiscal: '.$status.'.';
         if (in_array($status,['autorizada','cancelada'],true) && $key) {
             try {
-                if ($status === 'cancelada' && self::samePdf(self::legacyPath($id),self::pdfPath($dir,$ref,'autorizada'))) {
+                if ($publishLegacy && $status === 'cancelada' && self::samePdf(self::legacyPath($id),self::pdfPath($dir,$ref,'autorizada'))) {
                     if (!@unlink(self::legacyPath($id))) $msg .= ' Não foi possível retirar a cópia autorizada da pasta de notas.';
                 }
                 $pdf = self::syncPdf($dir,$ref,$status,$key);
                 $ready = true;
-                if ($status === 'autorizada') self::publishLegacyPdf($pdf,$id);
+                if ($status === 'autorizada' && $publishLegacy) self::publishLegacyPdf($pdf,$id);
             } catch (\DomainException $e) {
                 $msg .= ' '.$e->getMessage().' Use o mesmo botão para tentar recuperar só o PDF.';
             }
@@ -1835,10 +1842,10 @@ final class ThxNfseHomologacao
         return ['reference'=>$ref,'status'=>$status,'pdf'=>$ready,'legacy'=>is_file(self::legacyPath($id)),'message'=>$msg];
     }
 
-    public static function operate(object $invoice,string $dir,string $op,array $input): array
+    public static function operate(object $invoice,string $dir,string $op,array $input,bool $privatePdfOnly = false): array
     {
         $id = (int)$invoice->id;
-        if ($op==='emitir' && self::$ambiente==='producao') {
+        if ($op==='emitir' && (self::$ambiente==='producao' || $privatePdfOnly)) {
             $status = Capsule::table('tblinvoices')->where('id',$id)->value('status');
             $cancelled = ['cancelled','canceled'];
             $orderCancelled = Capsule::table('tblorders')->where('invoiceid',$id)->whereIn('status',['Cancelled','Canceled'])->exists();
@@ -1877,16 +1884,24 @@ final class ThxNfseHomologacao
             }
             if ($op === 'cancelar') return self::cancelNote($dir,$row,$remote,$found,$input);
             $new = !$row;
+            $applyEmission = static function (array $result, ?string $message, bool $submitted = false) use ($dir,$ref,$row,$privatePdfOnly): array {
+                $output = self::applyResult($dir,$ref,$result,$message,!$privatePdfOnly);
+                if ($privatePdfOnly) {
+                    $output['new_authorization'] = $result[0] === 'autorizada'
+                        && ($submitted || ($row && $row->fiscal_status !== 'autorizada'));
+                }
+                return $output;
+            };
             if ($new && $found) {
                 Capsule::table(self::table())->insert(['reference'=>$ref,'invoice_id'=>$id,'revision'=>$revision,'fiscal_status'=>$found[0]]);
-                return self::applyResult($dir,$ref,$found,self::describe($remote));
+                return $applyEmission($found,self::describe($remote));
             }
             if ($row && $found && !in_array($found[0],['reservada','pendente'],true)) {
                 if ($row->cancel_payload && $found[0] === 'autorizada') {
                     return ['reference'=>$ref,'status'=>'cancelamento_pendente','pdf'=>false,
                         'message'=>'O cancelamento ainda precisa ser conferido. Use Cancelar via API para verificar a solicitação original.'];
                 }
-                return self::applyResult($dir,$ref,$found,$found[0] === 'autorizada' ? 'Nota já autorizada. Nenhuma nova emissão foi feita.' : ($found[0] === 'rejeitada' ? self::describe($remote) : null));
+                return $applyEmission($found,$found[0] === 'autorizada' ? 'Nota já autorizada. Nenhuma nova emissão foi feita.' : ($found[0] === 'rejeitada' ? self::describe($remote) : null));
             }
             $missing = $remote[0] === 404 && ($remote[1]['codigo'] ?? '') === 'NAO_ENCONTRADO';
             if (!$missing && !in_array($found[0] ?? '', ['reservada','pendente'],true)) {
@@ -1900,12 +1915,12 @@ final class ThxNfseHomologacao
             if ($new) Capsule::table(self::table())->insert(['reference'=>$ref,'invoice_id'=>$id,'revision'=>$revision,'payload'=>$body,'fiscal_status'=>'reservada']);
             $reply = self::request([],$body);
             $result = self::readResult($reply,$ref);
-            if ($result) return self::applyResult($dir,$ref,$result,self::describe($reply));
+            if ($result) return $applyEmission($result,self::describe($reply),true);
             $message = self::describe($reply);
             if (in_array($reply[0],[0,202,503],true) || $reply[1] === null || ($reply[1]['codigo'] ?? '') === 'EMISSAO_REJEITADA') {
                 $check = self::request(['referencia'=>$ref]);
                 $result = self::readResult($check,$ref);
-                if ($result) return self::applyResult($dir,$ref,$result,self::describe($check));
+                if ($result) return $applyEmission($result,self::describe($check),true);
             }
             $status = $reply[0] === 409 ? 'conflito' : ($reply[0] === 422 ? 'rejeitada' : 'indeterminado');
             self::patch($ref,['fiscal_status'=>$status]);
