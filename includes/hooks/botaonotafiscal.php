@@ -59,7 +59,6 @@ add_hook('AdminAreaHeaderOutput', 1, function($vars)
             $pathSavedPdfNota = ThxNfseHomologacao::legacyPath($idFaturaParaEnvio);
             $arquivoName = basename($pathSavedPdfNota);
             $notaHomologacao = is_file($pathSavedPdfNota) && ThxNfseHomologacao::legacyTestPdf($idFaturaParaEnvio);
-            $sufixoNota = $notaHomologacao ? ' de homologação' : '';
 
             $blocoGerarNota = '
             <div class="col-md-12" style="margin-bottom:15px;">
@@ -91,7 +90,7 @@ add_hook('AdminAreaHeaderOutput', 1, function($vars)
 
                             <h4 style="margin-top:0;">
                                 <i class="fas fa-check-circle text-success"></i>
-                                Nota fiscal'.$sufixoNota.' disponível
+                                Nota fiscal disponível
                             </h4>
 
                             <p style="margin-bottom:15px;">
@@ -111,7 +110,7 @@ add_hook('AdminAreaHeaderOutput', 1, function($vars)
 
                             <h4 style="margin-top:0;">
                                 <i class="fas fa-file-pdf text-success"></i>
-                                Visualizar nota fiscal'.$sufixoNota.'
+                                Visualizar nota fiscal
                             </h4>
 
                             <p style="margin-bottom:15px;">
@@ -349,9 +348,11 @@ add_hook('AdminAreaHeaderOutput', 1, function($vars)
                             const environment = panel.attr('data-environment');
                             const production = environment === 'producao';
                             const reissue = action === 'emitir' && status === 'cancelada';
-                            if (production && !window.confirm(action === 'emitir' ? 'Confirmar a emissão desta nota fiscal com validade fiscal?' : 'Confirmar o cancelamento desta nota fiscal?')) return;
-                            if (!production && reissue && !window.confirm('Solicitar reemissão em homologação após o cancelamento de ' + ref + '?')) return;
-                            if (!production && action === 'cancelar' && status === 'autorizada' && !window.confirm('Cancelar a nota de homologação ' + ref + '?')) return;
+                            if (production || reissue || action === 'cancelar') {
+                                const pergunta = action === 'cancelar' ? 'Confirmar o cancelamento desta nota fiscal?'
+                                    : (reissue ? 'Confirmar a emissão de uma nova nota após o cancelamento?' : 'Confirmar a emissão desta nota fiscal?');
+                                if (!window.confirm(pergunta)) return;
+                            }
                             const result = panel.find('.thx-nfse-result');
                             const controls = panel.find('.thx-nfse-action');
                             controls.prop('disabled',true);

@@ -162,7 +162,7 @@ function thxEnviarNotaFiscal(int $idFaturaParaEnvio, string $pathSavedPdfNota, b
 
     $dadoscabecalho = Capsule::select("SELECT value FROM tblconfiguration WHERE setting IN('EmailGlobalHeader', 'EmailGlobalFooter') ORDER BY setting");
     $html = html_entity_decode($dadoscabecalho[1]->value ?? '');
-    if ($homologacao) $html .= '<p><strong>Teste de homologação. Sem validade fiscal.</strong></p>';
+    if ($homologacao) $html .= '<p><strong>Documento sem validade fiscal.</strong></p>';
     $html.='
     <table style="font-size: 14px; color: #666; width: 100%;" border="0" cellspacing="0" cellpadding="0">
         <tbody>
@@ -187,14 +187,14 @@ function thxEnviarNotaFiscal(int $idFaturaParaEnvio, string $pathSavedPdfNota, b
     $email->CharSet = 'UTF-8';
     $email->From = 'financeiro@grupothx.com.br';
     $email->FromName = 'Grupo THX';
-    $email->Subject = ($homologacao ? '[Homologação] ' : '').'Grupo THX - Nota Fiscal da Fatura '.$idFaturaParaEnvio;
+    $email->Subject = 'Grupo THX - Nota Fiscal da Fatura '.$idFaturaParaEnvio;
     $email->Body = $html;
     $email->AddAddress($debug ? 'deljdl+'.rand(1,1000).'@gmail.com' : $cliente->email, $cliente->firstname);
     $email->AddBcc(THX_NFSE_EMAIL_ADMIN, $cliente->firstname);
     foreach ($contatosCliente as $contato) {
         $email->AddBcc($debug ? 'deljdl+'.rand(1,1000).'@gmail.com' : $contato->email, $contato->firstname);
     }
-    $nomePdf = ($homologacao ? 'Teste - ' : '').'Grupo THX - Nota Fiscal da Fatura '.$idFaturaParaEnvio.'.pdf';
+    $nomePdf = 'Grupo THX - Nota Fiscal da Fatura '.$idFaturaParaEnvio.'.pdf';
     $emailEnviado = $email->AddAttachment($pathSavedPdfNota, $nomePdf) && $email->Send();
     error_log('[THX NFS-e] Fatura '.$idFaturaParaEnvio.' e-mail: '.($emailEnviado ? 'aceito' : 'falhou').'.');
 
@@ -203,16 +203,11 @@ function thxEnviarNotaFiscal(int $idFaturaParaEnvio, string $pathSavedPdfNota, b
         [$cliente->userid]
     );
     $whatsapp = isset($dadosContato[0]->value) && $dadosContato[0]->value != 'on' ? ($dadosContato[1]->value ?? '') : '';
-    if ($homologacao) {
-        $msg = "Olá *{$cliente->firstname}* 👋,\n\n[Homologação] Nota fiscal de teste da fatura #{$idFaturaParaEnvio} emitida. Sem validade fiscal."
-            .($emailEnviado ? ' O PDF foi enviado por e-mail.' : '')
-            .($linkNota !== '' ? "\n\nBaixar nota de teste:\n{$linkNota}" : '');
-    } else {
-        $msg = "Olá *{$cliente->firstname}* 👋,\n\nSua *Nota Fiscal* referente aos serviços da fatura *#{$idFaturaParaEnvio}*"
-            ." no valor de *R$ {$cliente->total}* já foi emitida"
-            .($emailEnviado ? ' e enviada ao seu e-mail.' : '.')
-            ."\n\n*Você também pode baixar sua nota fiscal clicando no link abaixo:*\n{$linkNota}";
-    }
+    $msg = "Olá *{$cliente->firstname}* 👋,\n\nSua *Nota Fiscal* referente aos serviços da fatura *#{$idFaturaParaEnvio}*"
+        ." no valor de *R$ {$cliente->total}* já foi emitida"
+        .($emailEnviado ? ' e enviada ao seu e-mail.' : '.')
+        .($homologacao ? "\nDocumento sem validade fiscal." : '')
+        .($linkNota !== '' ? "\n\n*Você também pode baixar sua nota fiscal clicando no link abaixo:*\n{$linkNota}" : '');
     if ($whatsapp) {
         enviaWhatsApp($debug ? WHATSAPP_ADMIN_JARDEL : $whatsapp, $msg);
     }
@@ -224,7 +219,7 @@ function thxEnviarNotaFiscal(int $idFaturaParaEnvio, string $pathSavedPdfNota, b
         }
     }
     if ($emailEnviado) {
-        alexa(($homologacao ? 'Homologação: ' : '').'Nota Fiscal da fatura '.$idFaturaParaEnvio.' enviada para '.$cliente->firstname);
+        alexa('Nota Fiscal da fatura '.$idFaturaParaEnvio.' enviada para '.$cliente->firstname);
     }
     if ($debug) {
         enviaLogTHXJdl('Envio de teste da nota fiscal da fatura '.$idFaturaParaEnvio.': '.($emailEnviado ? 'e-mail aceito.' : 'e-mail falhou.'));
@@ -254,10 +249,10 @@ function getNotaFiscal($idFatura, $class='btn-copy btn-nota', $style = 'display:
     return sprintf(
         '<a href="%s" target="_blank" title="%s" class="%s" style="%s">📄 %s</a>',
         $url,
-        $teste ? 'Baixar Nota Fiscal de Teste' : 'Baixar Nota Fiscal',
+        'Baixar Nota Fiscal',
         $class,
         $style,
-        $teste ? 'Baixar Nota Fiscal de Teste' : 'Baixar Nota Fiscal'
+        'Baixar Nota Fiscal'
     );
 }
 
@@ -1705,24 +1700,32 @@ final class ThxNfseHomologacao
         }
         $root = realpath(ROOT_WHMCS);
         $web = !empty($_SERVER['DOCUMENT_ROOT']) ? realpath((string)$_SERVER['DOCUMENT_ROOT']) : false;
-        // No cron não existe DOCUMENT_ROOT. Reutilize só a pasta de homologação que
-        // o painel web já criou ao lado da raiz do WHMCS. Nunca a crie via CLI.
-        if (!$web && $root && PHP_SAPI === 'cli' && self::$ambiente === 'homologacao'
-            && ($ambiente === null || $ambiente === 'homologacao')) {
-            $web = $root;
-            $create = false;
+        $suffix = '.whmcs-nfse-'.($ambiente ?? self::$ambiente).'-'.substr(hash('sha256',(string)$root),0,12);
+        if (!$web && $root && PHP_SAPI === 'cli') {
+            // Cron não recebe DOCUMENT_ROOT. Reuse só a pasta privada que o
+            // painel já criou para este checkout e ambiente, sem criá-la no CLI.
+            $candidates = [];
+            for ($parent = dirname($root); dirname($parent) !== $parent; $parent = dirname($parent)) {
+                $candidate = $parent.'/'.$suffix;
+                if (is_dir($candidate) && !is_link($candidate)) $candidates[] = $candidate;
+            }
+            if (count($candidates) === 1) {
+                $path = $candidates[0];
+                $web = $root;
+                $create = false;
+            }
         }
         if (!$root || !$web || dirname($web) === $web) {
-            throw new \DomainException('Não foi possível identificar a raiz web para guardar o PDF de teste.');
+            throw new \DomainException('Não foi possível identificar a pasta privada dos PDFs.');
         }
-        $path = dirname($web).'/.whmcs-nfse-'.($ambiente ?? self::$ambiente).'-'.substr(hash('sha256',$root),0,12);
+        $path = $path ?? dirname($web).'/'.$suffix;
         $outside = static fn(string $dir): bool => $dir !== $root && $dir !== $web
             && strpos($dir,$root.'/') !== 0 && strpos($dir,$web.'/') !== 0;
         if ($create && $outside($path) && !file_exists($path) && !is_link($path)) @mkdir($path,0700);
         $dir = realpath($path);
         if (!$dir || !$outside($dir) || is_link($path) || !is_dir($dir) || !is_writable($dir)
             || (fileperms($dir) & 0077) !== 0) {
-            throw new \DomainException('O PHP do WHMCS não conseguiu acessar a pasta privada dos PDFs de teste.');
+            throw new \DomainException('O PHP do WHMCS não conseguiu acessar a pasta privada dos PDFs.');
         }
         return $dir;
     }
@@ -2013,6 +2016,11 @@ final class ThxNfseHomologacao
             if (!$row && $op === 'cancelar') throw new \DomainException('Não há nota emitida por esta integração para cancelar. Consulte pelo botão Emitir via API.');
             if (!$row && is_file(self::legacyPath($id))
                 && !(self::$ambiente === 'producao' && self::legacyTestPdf($id,true))) {
+                if ($automatico && self::$ambiente === 'producao'
+                    && !self::legacyTestPdf($id)
+                    && @file_get_contents(self::legacyPath($id), false, null, 0, 5) === '%PDF-') {
+                    return ['reference'=>'fatura-'.$id, 'status'=>'legado', 'pdf'=>true, 'legacy'=>true];
+                }
                 throw new \DomainException('A fatura já tem um PDF no fluxo antigo. Confirme o histórico antes de tentar emitir outra nota.');
             }
             $revision = (int)($row->revision ?? 0);
@@ -2160,7 +2168,7 @@ final class ThxNfseHomologacao
                 if (!$row || $row->cancel_payload || !in_array($row->fiscal_status,['autorizada','cancelada'],true)
                     || !is_file($path = self::pdfPath($dir,$row->reference,$row->fiscal_status))) {
                     http_response_code(404);
-                    throw new \DomainException('PDF de teste indisponível.');
+                    throw new \DomainException('PDF da nota fiscal indisponível.');
                 }
                 header('Content-Type: application/pdf');
                 header('Content-Disposition: attachment; filename="'.self::$ambiente.'-'.$row->reference.'-'.$row->fiscal_status.'.pdf"');
@@ -2176,7 +2184,7 @@ final class ThxNfseHomologacao
             if ((int)http_response_code() < 400) http_response_code(422);
             self::outputJson(['message'=>$e->getMessage()],$buffer);
         } catch (\Throwable $e) {
-            error_log('THX NFS-e homologação: diagnóstico '.$trace.' etapa='.$step.' tipo='.get_class($e).' arquivo='.basename($e->getFile()).' linha='.$e->getLine());
+            error_log('THX NFS-e: diagnóstico '.$trace.' etapa='.$step.' tipo='.get_class($e).' arquivo='.basename($e->getFile()).' linha='.$e->getLine());
             http_response_code(503);
             self::outputJson(['message'=>'Falha no WHMCS ao '.$step.'. Diagnóstico: '.$trace.'. Nenhuma referência nova deve ser criada para recuperar o PDF.'],$buffer);
         }
@@ -2195,17 +2203,17 @@ final class ThxNfseHomologacao
                 $row = self::lookup($id);
             }
         } catch (\Throwable $e) {
-            error_log('THX NFS-e homologação: falha ao carregar o histórico.');
+            error_log('THX NFS-e: falha ao carregar o histórico.');
         }
         $esc = static fn(string $v): string => htmlspecialchars($v,ENT_QUOTES,'UTF-8');
         $status = $esc($row->fiscal_status ?? 'não emitida');
         $ambiente = $esc($api['ambiente']);
         $production = $ambiente === 'producao';
-        $title = $production ? 'NFS-e via API' : 'NFS-e via API (Homologação)';
-        $subtitle = !$api['pronto'] ? 'Ambiente não disponível ou ainda não validado. Nenhuma ação fiscal será executada.'
-            : ($production ? 'Operações manuais com validade fiscal. Nenhum envio automático.' : 'Nota de teste, sem validade fiscal.');
-        $emitLabel = $production ? 'Emitir NFS-e' : 'Emitir via API (Teste)';
-        $cancelLabel = $production ? 'Cancelar NFS-e' : 'Cancelar via API (Teste)';
+        $title = 'NFS-e via API';
+        $subtitle = !$api['pronto'] ? 'A API fiscal está indisponível.'
+            : ($production ? '' : 'Documento sem validade fiscal.');
+        $emitLabel = 'Emitir NFS-e';
+        $cancelLabel = 'Cancelar NFS-e';
         $emitDisabled = $api['pronto'] ? '' : ' disabled';
         $ref = $esc($row->reference ?? '');
         $cancelDisabled = $api['pronto'] && in_array($status,['autorizada','cancelada','cancelamento_pendente'],true) ? '' : ' disabled';
@@ -2223,11 +2231,12 @@ final class ThxNfseHomologacao
         $endpoint = $esc($route);
         $pdfLink = $esc($route.'?'.http_build_query(['thx_nfse_api'=>'pdf','invoice_id'=>$id,'ambiente'=>$ambiente]));
         $csrf = $esc(self::adminToken());
+        $subtitleHtml = $subtitle === '' ? '' : '<p>'.$esc($subtitle).'</p>';
         return <<<HTML
     <div class="col-md-12" style="margin:0 0 15px">
       <div class="alert alert-info thx-nfse-homolog" data-invoice="$id" data-environment="$ambiente" data-endpoint="$endpoint" data-csrf="$csrf" data-status="$status" data-reference="$ref">
         <strong>$title</strong>
-        <p>$subtitle</p>
+        $subtitleHtml
         <p class="thx-nfse-result" role="status">Situação: $status.</p>
         <label>Motivo do cancelamento
           <select class="form-control thx-nfse-reason"><option value="">Selecione</option><option value="1">Erro na emissão</option><option value="2">Serviço não prestado</option><option value="9">Outros</option></select>
