@@ -1083,19 +1083,25 @@ function gerarMensagemWhatsApp($emails, $dominio)
 function renderRestricoesRecebimentoLoginEmail(array $email)
 {
     $restricoes = [
-        'suspended_incoming' => ['Recebimento bloqueado', 'Recebimento não informado'],
-        'suspended_login' => ['Login bloqueado', 'Login não informado'],
+        'suspended_incoming' => 'Recebimento',
+        'suspended_login' => 'Login',
     ];
-    $avisos = [];
-    foreach ($restricoes as $campo => [$rotulo, $desconhecido]) {
+    $estados = [];
+    foreach ($restricoes as $campo => $rotulo) {
         $valor = $email[$campo] ?? null;
         if (in_array($valor, [1, '1', true], true)) {
-            $avisos[] = '<span class="label label-warning">'.htmlspecialchars($rotulo, ENT_QUOTES, 'UTF-8').'</span>';
-        } elseif (!in_array($valor, [0, '0', false], true)) {
-            $avisos[] = '<span class="label label-default">'.htmlspecialchars($desconhecido, ENT_QUOTES, 'UTF-8').'</span>';
+            $classe = 'label label-warning';
+            $estado = 'bloqueado';
+        } elseif (in_array($valor, [0, '0', false], true)) {
+            $classe = 'text-muted';
+            $estado = 'liberado';
+        } else {
+            $classe = 'label label-default';
+            $estado = 'não informado';
         }
+        $estados[] = '<span class="'.$classe.'">'.htmlspecialchars($rotulo.': '.$estado, ENT_QUOTES, 'UTF-8').'</span>';
     }
-    return $avisos ? '<div class="small" style="margin-top:4px;line-height:1.8">'.implode(' ', $avisos).'</div>' : '';
+    return '<div class="small" style="margin-top:4px;line-height:1.8">'.implode(' &middot; ', $estados).'</div>';
 }
 
 function renderListaEmails($emailsValidos, $countEmails, $percentual, $hospedagem, $quota, $emailsSubdominios)
