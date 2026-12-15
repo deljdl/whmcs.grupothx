@@ -102,7 +102,7 @@ const THX_NFSE_EMAIL_ADMIN = 'deljdl@gmail.com';
 
 
 /** Envio compartilhado pelo botão fiscal e pela criação da fatura. */
-function thxEnviarNotaFiscal(int $idFaturaParaEnvio, string $pathSavedPdfNota, bool $homologacao = false): array
+function thxEnviarNotaFiscal(int $idFaturaParaEnvio, string $pathSavedPdfNota, bool $homologacao = false, bool $avisarAlexa = true): array
 {
     if ($idFaturaParaEnvio < 1 || !is_file($pathSavedPdfNota) || !is_readable($pathSavedPdfNota)) {
         throw new \DomainException('PDF da nota fiscal indisponível.');
@@ -218,7 +218,7 @@ function thxEnviarNotaFiscal(int $idFaturaParaEnvio, string $pathSavedPdfNota, b
             }
         }
     }
-    if ($emailEnviado) {
+    if ($emailEnviado && $avisarAlexa) {
         alexa('Nota Fiscal da fatura '.$idFaturaParaEnvio.' enviada para '.$cliente->firstname);
     }
     if ($debug) {
@@ -1200,10 +1200,21 @@ function formataData($data)
 }
 
 
-function alexa($msg)
+function alexa($msg, int $timeout = 0)
 {
-	$msg = urlencode($msg);
-	my_file_get_contents('https://alexa.grupothx.com.br/'.$msg);
+    $url = 'https://alexa.grupothx.com.br/'.urlencode($msg);
+    if ($timeout < 1) {
+        my_file_get_contents($url);
+        return;
+    }
+    $ch = curl_init($url);
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER=>true,
+        CURLOPT_CONNECTTIMEOUT=>min(3,$timeout),
+        CURLOPT_TIMEOUT=>$timeout,
+    ]);
+    curl_exec($ch);
+    curl_close($ch);
 }
 
 
@@ -1641,6 +1652,8 @@ function checkLoginWHMCS()
 }
 
 // Integração NFS-e compartilhada. Nenhuma operação é executada ao carregar o arquivo.
+final class ThxNfseEmissaoNaoAplicavel extends \DomainException {}
+
 final class ThxNfseHomologacao
 {
     const TABLE = 'mod_thx_nfse_homolog';
@@ -1992,16 +2005,21 @@ final class ThxNfseHomologacao
         return ['reference'=>$ref,'status'=>$status,'pdf'=>$ready,'legacy'=>is_file(self::legacyPath($id)),'message'=>$msg];
     }
 
+    public static function verificarSePodeEmitir(int $id): void
+    {
+        $status = Capsule::table('tblinvoices')->where('id',$id)->value('status');
+        $cancelled = ['cancelled','canceled'];
+        $orderCancelled = Capsule::table('tblorders')->where('invoiceid',$id)->whereIn('status',['Cancelled','Canceled'])->exists();
+        if (!is_string($status) || in_array(strtolower($status),$cancelled,true) || $orderCancelled) {
+            throw new ThxNfseEmissaoNaoAplicavel('Fatura ou pedido cancelado. Nenhuma nota foi solicitada.');
+        }
+    }
+
     public static function operate(object $invoice,string $dir,string $op,array $input,bool $automatico = false): array
     {
         $id = (int)$invoice->id;
         if ($op==='emitir' && (self::$ambiente==='producao' || $automatico)) {
-            $status = Capsule::table('tblinvoices')->where('id',$id)->value('status');
-            $cancelled = ['cancelled','canceled'];
-            $orderCancelled = Capsule::table('tblorders')->where('invoiceid',$id)->whereIn('status',['Cancelled','Canceled'])->exists();
-            if (!is_string($status) || in_array(strtolower($status),$cancelled,true) || $orderCancelled) {
-                throw new \DomainException('Fatura ou pedido cancelado. Nenhuma nota foi solicitada.');
-            }
+            self::verificarSePodeEmitir($id);
         }
         self::initTable();
         $pdo = Capsule::connection()->getPdo();
@@ -2010,7 +2028,7 @@ final class ThxNfseHomologacao
         $stmt->execute([$lock]);
         $granted = (int)$stmt->fetchColumn() === 1;
         $stmt->closeCursor();
-        if (!$granted) throw new \DomainException('Já existe uma operação em andamento para esta fatura.');
+        if (!$granted) throw new ThxNfseEmissaoNaoAplicavel('Já existe uma operação em andamento para esta fatura.');
         try {
             $row = self::lookup($id);
             if (!$row && $op === 'cancelar') throw new \DomainException('Não há nota emitida por esta integração para cancelar. Consulte pelo botão Emitir via API.');
