@@ -1079,6 +1079,25 @@ function gerarMensagemWhatsApp($emails, $dominio)
     <textarea id="textoWhatsApp">'.htmlspecialchars($texto).'</textarea>';
 }
 
+// Indicadores independentes do botão que altera somente o envio.
+function renderRestricoesRecebimentoLoginEmail(array $email)
+{
+    $restricoes = [
+        'suspended_incoming' => ['Recebimento bloqueado', 'Recebimento não informado'],
+        'suspended_login' => ['Login bloqueado', 'Login não informado'],
+    ];
+    $avisos = [];
+    foreach ($restricoes as $campo => [$rotulo, $desconhecido]) {
+        $valor = $email[$campo] ?? null;
+        if (in_array($valor, [1, '1', true], true)) {
+            $avisos[] = '<span class="label label-warning">'.htmlspecialchars($rotulo, ENT_QUOTES, 'UTF-8').'</span>';
+        } elseif (!in_array($valor, [0, '0', false], true)) {
+            $avisos[] = '<span class="label label-default">'.htmlspecialchars($desconhecido, ENT_QUOTES, 'UTF-8').'</span>';
+        }
+    }
+    return $avisos ? '<div class="small" style="margin-top:4px;line-height:1.8">'.implode(' ', $avisos).'</div>' : '';
+}
+
 function renderListaEmails($emailsValidos, $countEmails, $percentual, $hospedagem, $quota, $emailsSubdominios)
 {
     ob_start();
@@ -1257,8 +1276,6 @@ function renderTabelaEmails($emails, $hospedagem)
                 <td>
                     <?php
                     $labels = [];
-                    $sLog = isset($email['suspended_login']) ? $email['suspended_login'] : 0;
-                    $sInc = isset($email['suspended_incoming']) ? $email['suspended_incoming'] : 0;
                     $sOut = isset($email['suspended_outgoing'])
                         ? $email['suspended_outgoing']
                         : 'N/A';
@@ -1286,6 +1303,7 @@ function renderTabelaEmails($emails, $hospedagem)
                     //$labels[] = '<span class="label label-default" style="cursor:help" title="'.htmlspecialchars(json_encode($email)).'">API</span>';
 
                     echo '<div>' . implode(' ', $labels) . '</div>';
+                    echo renderRestricoesRecebimentoLoginEmail($email);
                     ?>
                 </td>
 
@@ -1430,6 +1448,7 @@ function renderTabelaLimpezaSubdominios($dados, $hospedagem)
                             <?php else: ?>
                                 <button type="button" class="btn btn-xs btn-success btnStatusEnvio" data-email="<?=htmlspecialchars($endereco, ENT_QUOTES, 'UTF-8')?>" data-status="bloquear" title="Envio ativo — clique para bloquear"><i class="fa fa-ban"></i> Bloquear Envio</button>
                             <?php endif; ?>
+                            <?=renderRestricoesRecebimentoLoginEmail($email)?>
                         </td>
                         <td style="text-align:right">
                             <button class="btn btn-xs btn-primary alterarSenha" data-email="<?=htmlspecialchars($endereco, ENT_QUOTES, 'UTF-8')?>" title="Alterar Senha" data-original-html='<i class="fa fa-pencil"></i>'><i class="fa fa-pencil"></i></button>
