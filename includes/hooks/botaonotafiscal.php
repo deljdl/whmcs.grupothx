@@ -32,7 +32,6 @@ add_hook('AdminAreaHeaderOutput', 1, function($vars)
 
 
 
-    $debugMail = '';
     $pathSavedPdfNota = false;
     if ($vars['filename'] == 'invoices' || $vars['filename'] == 'clientsinvoices' || (isset($vars['pageicon']) && $vars['pageicon'] == 'invoices') || preg_match('~/billing/invoice/[0-9]+/?~', $_SERVER['REQUEST_URI'] ?? ''))
     {
@@ -188,185 +187,18 @@ add_hook('AdminAreaHeaderOutput', 1, function($vars)
             error_log('[botaonotafiscal] Nota salva em: ' . $pathSavedPdfNota);
         }
 
-        $linkNota = getUrlCurta(rtrim(HTTP_WHMCS, "/")."/thx/notasfiscais/{$arquivoName}");
-
-
-        if($pathSavedPdfNota)
-        {
-
-            $dadosCliente = Capsule::select("SELECT * FROM tblinvoices
-                                                INNER JOIN tblclients ON tblinvoices.userid = tblclients.id
-                                                        WHERE tblinvoices.id =  {$idFaturaParaEnvio}");
-
-            $dadosContato = Capsule::select("SELECT * FROM tblcustomfieldsvalues WHERE relid =  {$dadosCliente[0]->userid} AND fieldid IN(2, 1) ORDER BY fieldid");
-
-
-
-
-            $whatsapp = isset($dadosContato[0]->value) && $dadosContato[0]->value != 'on' ? $dadosContato[1]->value : false;
-
-
-            $contatosCliente = Capsule::select("SELECT * FROM tblcontacts WHERE userid =  {$dadosCliente[0]->userid}");
-
-            $msgWhats = "
-            Olá *{$dadosCliente[0]->firstname}* 👋,
-
-Sua *Nota Fiscal* referente aos serviços da fatura *#{$idFaturaParaEnvio}*
-no valor de *R$ {$dadosCliente[0]->total}* já foi emitida e enviada aqui e *em seu email*.
-
-*Você também pode baixar sua nota fiscal clicando no link abaixo:*
-{$linkNota}";
-
-            if($whatsapp)
-            {
-                if(DEBUG_NOTAS)
-                {
-                    enviaWhatsApp(WHATSAPP_ADMIN_JARDEL , $msgWhats);
-                    $debugMail.= "<br />Whatsapp de teste enviado para: {$whatsapp} {$dadosCliente[0]->firstname}";
+        if ($pathSavedPdfNota) {
+            try {
+                $resultado = thxEnviarNotaFiscal((int)$idFaturaParaEnvio, $pathSavedPdfNota);
+                if (!$resultado['email']) {
+                    die('<div class="errorbox">Não foi possível enviar o e-mail com a nota fiscal. O PDF foi preservado.</div>');
                 }
-                else
-                {
-                    enviaWhatsApp($whatsapp , $msgWhats);
-                    $debugMail.= "<br />Whatsapp enviado para: {$whatsapp} {$dadosCliente[0]->firstname}";
-                }
+                $redirect = HTTP_WHMCS_ADMIN.'/clientsinvoices.php?userid='.$resultado['userid'].'&notaEnviada='.(int)$idFaturaParaEnvio;
+                die('<script>top.location='.json_encode($redirect, JSON_HEX_TAG).'</script>');
+            } catch (\Throwable $e) {
+                error_log('[THX NFS-e] Falha no envio manual da fatura '.(int)$idFaturaParaEnvio.': '.get_class($e).'.');
+                die('<div class="errorbox">Não foi possível enviar a nota fiscal. Confira o PDF e tente novamente.</div>');
             }
-
-            if(!DEBUG_NOTAS)
-            {
-                foreach($contatosCliente as $contato)
-                {
-                    if(!empty($contato->phonenumber))
-                    {
-                        $msgWhatsContato = str_replace(
-                            "Olá *{$dadosCliente[0]->firstname}*",
-                            "Olá *{$contato->firstname}*",
-                            $msgWhats
-                        );
-                        enviaWhatsApp($contato->phonenumber, $msgWhatsContato);
-                        $debugMail.= "<br />Whatsapp enviado para contato: {$contato->phonenumber} {$contato->firstname}";
-                    }
-                }
-            }
-
-
-
-
-
-            $invoiceItens = Capsule::select("SELECT * FROM tblinvoiceitems WHERE invoiceid =  {$idFaturaParaEnvio}");
-
-
-            $itensdafatura = '
-            <table style="color: #666; font-size: 14px; width: 100%;" border="0" cellspacing="0" cellpadding="5" align="center">
-                <tbody>
-                    <tr class="tabela">
-                        <td style="background-color: #1a3c6a; color: #fff; padding-left: 15px;" height="23"><strong>Itens da Fatura</strong></td>
-                    </tr>
-                </tbody>
-            </table>';
-
-            foreach($invoiceItens as $item)
-            {
-                $itensdafatura.= '
-                <table style="width: 100%; margin: 0;">
-                    <tbody>
-                    <tr>
-                    <td style="text-align: left; padding: 3px; border: solid #CCC 1px;"><strong>'.$item->description.'</strong></td>
-                    <td style="text-align: right; padding: 3px; border: solid #CCC 1px; width: 100px;"><strong>R$ '.$item->amount.'</strong></td>
-                    </tr>
-                    </tbody>
-                </table>';
-            }
-
-            $itensdafatura.='
-            <table style="width: 100%; margin: 0;">
-                <tbody>
-                    <tr>
-                        <td style="text-align: right; padding: 3px; border: solid #CCC 1px;"><strong>Total</strong></td>
-                        <td style="text-align: right; padding: 3px; border: solid #CCC 1px; width: 100px;"><strong> R$ '.$dadosCliente[0]->total.'</strong></td>
-                    </tr>
-                </tbody>
-            </table>';
-
-
-            $dadoscabecalho = Capsule::select("SELECT value FROM tblconfiguration WHERE setting IN('EmailGlobalHeader', 'EmailGlobalFooter') ORDER BY setting");
-            $html = html_entity_decode($dadoscabecalho[1]->value);
-            $html.='
-            <table style="font-size: 14px; color: #666; width: 100%;" border="0" cellspacing="0" cellpadding="0">
-                <tbody>
-                    <tr>
-                    <td width="100%">
-                    <h3 id="grupothx_emails_titulo" class="grupothx_emails_titulo">Olá, '.$dadosCliente[0]->firstname.' :)</h3>
-                    <p>Segue anexo a <strong>Nota Fiscal</strong> referente aos serviços da fatura <strong>#'.$idFaturaParaEnvio.'</strong>.</p>
-                    <p>Você também pode baixar sua nota fiscal <strong><a target="_blank" href="'.$linkNota.'">clicando aqui</a>.</strong></p>
-                    '.$itensdafatura.'
-                    </td>
-                    </tr>
-                </tbody>
-            </table>';
-
-
-
-            $html.= html_entity_decode($dadoscabecalho[0]->value);
-
-
-
-
-            $msg = '';
-            $msg = '<div class="successbox"><strong><span class="title">Nota enviada com sucesso</span></strong><br>A nota fiscal foi enviada para o cliente</div>';
-            $email = new \PHPMailer\PHPMailer\PHPMailer();
-            $email->WordWrap = 50;               // set word wrap
-            $email->Priority = 1;
-            $email->IsHTML(true);
-            $email->From      = 'financeiro@grupothx.com.br';
-            $email->FromName  = 'Grupo THX';
-            $email->Subject   = 'Grupo THX - Nota Fiscal da Fatura '.$idFaturaParaEnvio;
-            $email->Body      = utf8_decode($html);
-
-            if(DEBUG_NOTAS)
-            {
-                $emailRand = 'deljdl+'.rand(1,1000).'@gmail.com';
-                $email->AddAddress($emailRand, $dadosCliente[0]->firstname);
-                $debugMail.= "<br />Email enviado para CLIENTE: {$dadosCliente[0]->email} {$dadosCliente[0]->firstname}";
-            }
-            else
-            {
-                $email->AddAddress( $dadosCliente[0]->email, $dadosCliente[0]->firstname);
-                $debugMail.= "<br />Email  enviado para CLIENTE: : {$dadosCliente[0]->email} {$dadosCliente[0]->firstname}";
-            }
-
-            $email->AddBcc( 'deljdl@gmail.com', $dadosCliente[0]->firstname);
-
-
-            foreach($contatosCliente as $contato)
-            {
-
-                if(DEBUG_NOTAS)
-                {
-                    $emailRand = 'deljdl+'.rand(1,1000).'@gmail.com';
-                    $email->AddBcc($emailRand, 'CONTATO: '.$contato->firstname);
-                    $debugMail.= "<br />Email enviado para CONTATO: {$contato->email} {$contato->firstname}";
-                }
-                else
-                {
-                    $emailRand = 'deljdl+'.rand(1,1000).'@gmail.com';
-                    $email->AddBcc($contato->email,$contato->firstname);
-                    $debugMail.= "<br />Email enviado para CONTATO: {$contato->email} {$contato->firstname}";
-                }
-
-            }
-            $email->AddAttachment( $pathSavedPdfNota , 'Grupo THX - Nota Fiscal da Fatura '.$idFaturaParaEnvio.'.pdf' );
-
-            $emailEnviado = $email->Send();
-            error_log('[botaonotafiscal] Anexo: ' . $pathSavedPdfNota . ' | existe: ' . (file_exists($pathSavedPdfNota) ? 'sim' : 'não') . ' | envio email: ' . ($emailEnviado ? 'sucesso' : 'falhou: ' . $email->ErrorInfo));
-
-            alexa('Nota Fiscal da fatura '.$idFaturaParaEnvio.' enviada para '.$dadosCliente[0]->firstname);
-
-            if(DEBUG_NOTAS)
-            {
-                enviaLogTHXJdl($debugMail);
-            }
-
-            die("<script>top.location='".HTTP_WHMCS_ADMIN."/clientsinvoices.php?userid={$dadosCliente[0]->userid}&notaEnviada={$idFaturaParaEnvio}'</script>");
         }
 
         $notaEnviada = !empty($_GET['notaEnviada']) ? $_GET['notaEnviada'] : 0;

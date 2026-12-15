@@ -16,7 +16,7 @@ require_once ROOT_WHMCS . '/tarifasTHX.php';
  * Primeira etapa: automatiza somente a emissão de teste.
  * Retorna false para preservar o aviso antigo fora da homologação.
  */
-function thxEmitirNfseAntesDoEmail(int $invoiceId): bool
+function thxEmitirNfseAntesDoEmail(int $invoiceId, string $emailCliente): bool
 {
     try {
         $state = ThxNfseHomologacao::environment();
@@ -26,6 +26,11 @@ function thxEmitirNfseAntesDoEmail(int $invoiceId): bool
     }
 
     if (($state['ambiente'] ?? '') !== 'homologacao') {
+        return false;
+    }
+
+    // O disparo de homologação só vale para a fatura de teste do próprio administrador.
+    if (strcasecmp(trim($emailCliente), THX_NFSE_EMAIL_ADMIN) !== 0) {
         return false;
     }
 
@@ -44,22 +49,12 @@ function thxEmitirNfseAntesDoEmail(int $invoiceId): bool
             return true;
         }
         if (empty($result['pdf'])) {
-            error_log('[THX NFS-e] Fatura '.$invoiceId.' autorizada em homologação, mas sem PDF.');
-        }
-        if (empty($result['new_authorization'])) {
+            error_log('[THX NFS-e] Fatura '.$invoiceId.' autorizada em homologação, mas sem PDF. Nenhum envio foi feito.');
             return true;
         }
-
-        $email = new \PHPMailer\PHPMailer\PHPMailer();
-        $email->From = 'financeiro@grupothx.com.br';
-        $email->FromName = 'Grupo THX';
-        $email->CharSet = 'UTF-8';
-        $email->Subject = '[Homologação] Nota fiscal emitida com sucesso - fatura '.$invoiceId;
-        $email->Body = 'Nota fiscal emitida com sucesso em homologação para a fatura nº '.$invoiceId.'.'
-            .(!empty($result['pdf']) ? ' O PDF está disponível no painel do WHMCS.' : ' O PDF ainda não está disponível.');
-        $email->AddAddress('deljdl@gmail.com', 'Admin');
-        if (!$email->Send()) {
-            error_log('[THX NFS-e] Não foi possível avisar o administrador sobre a fatura '.$invoiceId.'.');
+        if (!empty($result['new_authorization'])) {
+            $pdf = ThxNfseHomologacao::pdfPath($dir, $result['reference'], 'autorizada');
+            thxEnviarNotaFiscal($invoiceId, $pdf, true);
         }
     } catch (\DomainException $e) {
         // Use apenas o motivo conhecido, sem os dados do tomador nem o conteúdo da API.
@@ -144,7 +139,7 @@ add_hook('InvoiceCreationPreEmail', 1, function($vars) {
 		}
 
         $invoiceId = filter_var($vars['invoiceid'], FILTER_VALIDATE_INT, ['options'=>['min_range'=>1]]);
-        if (!$invoiceId || thxEmitirNfseAntesDoEmail($invoiceId)) {
+        if (!$invoiceId || thxEmitirNfseAntesDoEmail($invoiceId, (string)($dadosCliente['email'] ?? ''))) {
             return;
         }
 

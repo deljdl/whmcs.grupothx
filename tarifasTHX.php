@@ -97,6 +97,148 @@ function getBarCode($codigo, $imgStyle = 'display: block')
 }
 
 
+const THX_NFSE_EMAIL_ADMIN = 'deljdl@gmail.com';
+
+/** Envio compartilhado pelo botão fiscal e pela criação da fatura. */
+function thxEnviarNotaFiscal(int $idFaturaParaEnvio, string $pathSavedPdfNota, bool $homologacao = false): array
+{
+    if ($idFaturaParaEnvio < 1 || !is_file($pathSavedPdfNota) || !is_readable($pathSavedPdfNota)) {
+        throw new \DomainException('PDF da nota fiscal indisponível.');
+    }
+    $dadosCliente = Capsule::select(
+        'SELECT c.*, i.userid AS userid, i.total AS total FROM tblinvoices i INNER JOIN tblclients c ON i.userid = c.id WHERE i.id = ?',
+        [$idFaturaParaEnvio]
+    );
+    if (!$dadosCliente) throw new \DomainException('Cliente da fatura não encontrado.');
+    $cliente = $dadosCliente[0];
+    if ($homologacao && strcasecmp(trim((string)$cliente->email), THX_NFSE_EMAIL_ADMIN) !== 0) {
+        throw new \DomainException('O envio de homologação é restrito ao cliente de teste do administrador.');
+    }
+    $debug = defined('DEBUG_NOTAS') && DEBUG_NOTAS;
+    // Nunca publique ou encurte o caminho privado do PDF de homologação.
+    $esc = static fn($text): string => htmlspecialchars((string)$text, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+    $linkNota = '';
+    $linkHtml = '';
+    if (!$homologacao) {
+        $url = rtrim(HTTP_WHMCS, '/').'/thx/notasfiscais/'.basename($pathSavedPdfNota);
+        $linkNota = getUrlCurta($url, '', '', '', '', 5) ?: $url;
+        $linkHtml = '<p>Você também pode baixar sua nota fiscal <strong><a target="_blank" href="'.$esc($linkNota).'">clicando aqui</a>.</strong></p>';
+    }
+    $contatosCliente = $homologacao ? [] : Capsule::select('SELECT * FROM tblcontacts WHERE userid = ?', [$cliente->userid]);
+    $invoiceItens = Capsule::select('SELECT * FROM tblinvoiceitems WHERE invoiceid = ?', [$idFaturaParaEnvio]);
+
+
+    $itensdafatura = '
+    <table style="color: #666; font-size: 14px; width: 100%;" border="0" cellspacing="0" cellpadding="5" align="center">
+        <tbody>
+            <tr class="tabela">
+                <td style="background-color: #1a3c6a; color: #fff; padding-left: 15px;" height="23"><strong>Itens da Fatura</strong></td>
+            </tr>
+        </tbody>
+    </table>';
+
+    foreach($invoiceItens as $item)
+    {
+        $itensdafatura.= '
+        <table style="width: 100%; margin: 0;">
+            <tbody>
+            <tr>
+            <td style="text-align: left; padding: 3px; border: solid #CCC 1px;"><strong>'.$esc($item->description).'</strong></td>
+            <td style="text-align: right; padding: 3px; border: solid #CCC 1px; width: 100px;"><strong>R$ '.$item->amount.'</strong></td>
+            </tr>
+            </tbody>
+        </table>';
+    }
+
+    $itensdafatura.='
+    <table style="width: 100%; margin: 0;">
+        <tbody>
+            <tr>
+                <td style="text-align: right; padding: 3px; border: solid #CCC 1px;"><strong>Total</strong></td>
+                <td style="text-align: right; padding: 3px; border: solid #CCC 1px; width: 100px;"><strong> R$ '.$dadosCliente[0]->total.'</strong></td>
+            </tr>
+        </tbody>
+    </table>';
+
+
+    $dadoscabecalho = Capsule::select("SELECT value FROM tblconfiguration WHERE setting IN('EmailGlobalHeader', 'EmailGlobalFooter') ORDER BY setting");
+    $html = html_entity_decode($dadoscabecalho[1]->value ?? '');
+    if ($homologacao) $html .= '<p><strong>Teste de homologação. Sem validade fiscal.</strong></p>';
+    $html.='
+    <table style="font-size: 14px; color: #666; width: 100%;" border="0" cellspacing="0" cellpadding="0">
+        <tbody>
+            <tr>
+            <td width="100%">
+            <h3 id="grupothx_emails_titulo" class="grupothx_emails_titulo">Olá, '.$esc($dadosCliente[0]->firstname).' :)</h3>
+            <p>Segue anexo a <strong>Nota Fiscal</strong> referente aos serviços da fatura <strong>#'.$idFaturaParaEnvio.'</strong>.</p>
+            '.$linkHtml.'
+            '.$itensdafatura.'
+            </td>
+            </tr>
+        </tbody>
+    </table>';
+
+
+
+    $html.= html_entity_decode($dadoscabecalho[0]->value ?? '');
+    $email = new \PHPMailer\PHPMailer\PHPMailer();
+    $email->WordWrap = 50;
+    $email->Priority = 1;
+    $email->IsHTML(true);
+    $email->CharSet = 'UTF-8';
+    $email->From = 'financeiro@grupothx.com.br';
+    $email->FromName = 'Grupo THX';
+    $email->Subject = ($homologacao ? '[Homologação] ' : '').'Grupo THX - Nota Fiscal da Fatura '.$idFaturaParaEnvio;
+    $email->Body = $html;
+    if ($homologacao) {
+        $email->AddAddress(THX_NFSE_EMAIL_ADMIN, 'Admin');
+    } else {
+        $email->AddAddress($debug ? 'deljdl+'.rand(1,1000).'@gmail.com' : $cliente->email, $cliente->firstname);
+        $email->AddBcc(THX_NFSE_EMAIL_ADMIN, $cliente->firstname);
+        foreach ($contatosCliente as $contato) {
+            $email->AddBcc($debug ? 'deljdl+'.rand(1,1000).'@gmail.com' : $contato->email, $contato->firstname);
+        }
+    }
+    $nomePdf = ($homologacao ? 'Teste - ' : '').'Grupo THX - Nota Fiscal da Fatura '.$idFaturaParaEnvio.'.pdf';
+    $emailEnviado = $email->AddAttachment($pathSavedPdfNota, $nomePdf) && $email->Send();
+    error_log('[THX NFS-e] Fatura '.$idFaturaParaEnvio.' e-mail: '.($emailEnviado ? 'aceito' : 'falhou').'.');
+
+    if ($homologacao) {
+        $msg = "[Homologação] Nota fiscal de teste da fatura #{$idFaturaParaEnvio} emitida. Sem validade fiscal."
+            .($emailEnviado ? ' O PDF foi enviado no e-mail de teste.' : ' O PDF está no painel; o e-mail de teste não foi enviado.');
+        $whats = enviaWhatsApp(WHATSAPP_ADMIN_JARDEL, $msg, '', '', '', 1, '', '', '', 0, true);
+        error_log('[THX NFS-e] Fatura '.$idFaturaParaEnvio.' WhatsApp de teste: '.($whats ? 'na fila' : 'sem confirmação').'.');
+        return ['userid'=>(int)$cliente->userid, 'email'=>$emailEnviado, 'whatsapp'=>$whats];
+    }
+
+    $dadosContato = Capsule::select(
+        'SELECT value FROM tblcustomfieldsvalues WHERE relid = ? AND fieldid IN (2, 1) ORDER BY fieldid',
+        [$cliente->userid]
+    );
+    $whatsapp = isset($dadosContato[0]->value) && $dadosContato[0]->value != 'on' ? ($dadosContato[1]->value ?? '') : '';
+    $msg = "Olá *{$cliente->firstname}* 👋,\n\nSua *Nota Fiscal* referente aos serviços da fatura *#{$idFaturaParaEnvio}*"
+        ." no valor de *R$ {$cliente->total}* já foi emitida"
+        .($emailEnviado ? ' e enviada ao seu e-mail.' : '.')
+        ."\n\n*Você também pode baixar sua nota fiscal clicando no link abaixo:*\n{$linkNota}";
+    if ($whatsapp) {
+        enviaWhatsApp($debug ? WHATSAPP_ADMIN_JARDEL : $whatsapp, $msg);
+    }
+    if (!$debug) {
+        foreach ($contatosCliente as $contato) {
+            if (!empty($contato->phonenumber)) {
+                enviaWhatsApp($contato->phonenumber, str_replace("Olá *{$cliente->firstname}*", "Olá *{$contato->firstname}*", $msg));
+            }
+        }
+    }
+    if ($emailEnviado) {
+        alexa('Nota Fiscal da fatura '.$idFaturaParaEnvio.' enviada para '.$cliente->firstname);
+    }
+    if ($debug) {
+        enviaLogTHXJdl('Envio de teste da nota fiscal da fatura '.$idFaturaParaEnvio.': '.($emailEnviado ? 'e-mail aceito.' : 'e-mail falhou.'));
+    }
+    return ['userid'=>(int)$cliente->userid, 'email'=>$emailEnviado];
+}
+
 function getNotaFiscal($idFatura, $class='btn-copy btn-nota', $style = 'display: block')
 {
     $arquivo = md5(NOTAS_TOKEN . $idFatura) . '.pdf';
