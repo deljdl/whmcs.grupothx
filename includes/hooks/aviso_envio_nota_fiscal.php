@@ -18,19 +18,21 @@ require_once ROOT_WHMCS . '/tarifasTHX.php';
  */
 function thxEmitirNfseAntesDoEmail(int $invoiceId, string $emailCliente): bool
 {
+    // Teste só para os cadastros do administrador, sem alterar os destinatários.
+    if (!thxClienteTesteNfse($emailCliente)) {
+        return false;
+    }
+
     try {
         $state = ThxNfseHomologacao::environment();
     } catch (\Throwable $e) {
-        error_log('[THX NFS-e] Falha ao identificar o ambiente da API.');
+        error_log('[THX NFS-e] Fatura '.$invoiceId.': falha ao identificar ambiente; segue o aviso antigo.');
         return false;
     }
 
     if (($state['ambiente'] ?? '') !== 'homologacao') {
-        return false;
-    }
-
-    // O disparo de homologação só vale para a fatura de teste do próprio administrador.
-    if (strcasecmp(trim($emailCliente), THX_NFSE_EMAIL_ADMIN) !== 0) {
+        $ambiente = ($state['ambiente'] ?? '') === 'producao' ? 'produção' : 'indisponível';
+        error_log('[THX NFS-e] Fatura '.$invoiceId.': API em '.$ambiente.'; segue o aviso antigo.');
         return false;
     }
 

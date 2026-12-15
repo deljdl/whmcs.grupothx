@@ -99,6 +99,12 @@ function getBarCode($codigo, $imgStyle = 'display: block')
 
 const THX_NFSE_EMAIL_ADMIN = 'deljdl@gmail.com';
 
+function thxClienteTesteNfse(string $email): bool
+{
+    return in_array(strtolower(trim($email)), [THX_NFSE_EMAIL_ADMIN, 'equipe.grupothx@gmail.com'], true);
+}
+
+
 /** Envio compartilhado pelo botão fiscal e pela criação da fatura. */
 function thxEnviarNotaFiscal(int $idFaturaParaEnvio, string $pathSavedPdfNota, bool $homologacao = false): array
 {
@@ -111,7 +117,7 @@ function thxEnviarNotaFiscal(int $idFaturaParaEnvio, string $pathSavedPdfNota, b
     );
     if (!$dadosCliente) throw new \DomainException('Cliente da fatura não encontrado.');
     $cliente = $dadosCliente[0];
-    if ($homologacao && strcasecmp(trim((string)$cliente->email), THX_NFSE_EMAIL_ADMIN) !== 0) {
+    if ($homologacao && !thxClienteTesteNfse((string)$cliente->email)) {
         throw new \DomainException('O envio de homologação é restrito ao cliente de teste do administrador.');
     }
     $debug = defined('DEBUG_NOTAS') && DEBUG_NOTAS;
