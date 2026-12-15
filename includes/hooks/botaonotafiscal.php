@@ -16,21 +16,46 @@ $thxNfseAdminRequest = static function ($vars) {
 add_hook('AdminAreaPage',1,$thxNfseAdminRequest);
 add_hook('AdminAreaHeaderOutput',0,$thxNfseAdminRequest);
 
+// A nota de teste pode existir sem a cópia pública usada pela nota real.
+function thxPdfHomologacaoDisponivel(int $invoiceId): bool
+{
+    try {
+        $table = ThxNfseHomologacao::TABLE;
+        if (!Capsule::schema()->hasTable($table)) return false;
+        $row = Capsule::table($table)->where('invoice_id', $invoiceId)->orderBy('revision', 'desc')->first();
+        if (!$row || $row->fiscal_status !== 'autorizada' || !empty($row->cancel_payload)) return false;
+        $dir = ThxNfseHomologacao::directory(false, 'homologacao');
+        return is_file(ThxNfseHomologacao::pdfPath($dir, $row->reference, 'autorizada'));
+    } catch (\Throwable $e) {
+        return false;
+    }
+}
+
 add_hook('AdminAreaHeaderOutput', 1, function($vars)
 {
 
     if (!empty($_GET['verificar_nota'])) {
-        $idFaturaParaEnvio = $_GET['verificar_nota'];
-        $arquivoName = md5(NOTAS_TOKEN . $idFaturaParaEnvio) . '.pdf';
-        $pathSavedPdfNota = ROOT_WHMCS . '/thx/notasfiscais/' . $arquivoName;
-
+        require_once dirname(__DIR__,2).'/tarifasTHX.php';
         header('Content-Type: application/json');
-        echo json_encode(['existe' => file_exists($pathSavedPdfNota)]);
+        header('Cache-Control: no-store');
+        $invoiceId = filter_var($_GET['verificar_nota'], FILTER_VALIDATE_INT, ['options'=>['min_range'=>1]]);
+        if (!ThxNfseHomologacao::isAdmin($vars) || !$invoiceId) {
+            http_response_code(403);
+            echo json_encode(['existe'=>false, 'teste'=>false]);
+            exit;
+        }
+        $teste = thxPdfHomologacaoDisponivel($invoiceId);
+        $legacy = is_file(ThxNfseHomologacao::legacyPath($invoiceId));
+        if ($legacy) {
+            try {
+                if (ThxNfseHomologacao::legacyTestPdf($invoiceId)) $legacy = false;
+            } catch (\Throwable $e) {
+                $legacy = false;
+            }
+        }
+        echo json_encode(['existe'=>$legacy, 'teste'=>$teste]);
         exit;
     }
-
-
-
 
     $pathSavedPdfNota = false;
     if ($vars['filename'] == 'invoices' || $vars['filename'] == 'clientsinvoices' || (isset($vars['pageicon']) && $vars['pageicon'] == 'invoices') || preg_match('~/billing/invoice/[0-9]+/?~', $_SERVER['REQUEST_URI'] ?? ''))
@@ -76,10 +101,11 @@ add_hook('AdminAreaHeaderOutput', 1, function($vars)
                 </div>
             </div>'.ThxNfseHomologacao::panel($vars,(int)$idFaturaParaEnvio);
 
-            if (is_file($pathSavedPdfNota) && ThxNfseHomologacao::legacyTestPdf((int)$idFaturaParaEnvio))
+            if ((!is_file($pathSavedPdfNota) && thxPdfHomologacaoDisponivel((int)$idFaturaParaEnvio))
+                || (is_file($pathSavedPdfNota) && ThxNfseHomologacao::legacyTestPdf((int)$idFaturaParaEnvio)))
             {
                 // Um PDF de homologação usa o nome legado, mas nunca deve ser reenviado para o cliente.
-                die('<div class="row"><div class="col-md-12"><p class="alert alert-success">PDF de homologação disponível. Nenhum envio ao cliente foi feito.</p></div>'.$blocoGerarNota.'</div>');
+                die('<div class="row"><div class="col-md-12"><p class="alert alert-success">PDF de homologação disponível. Esta nota não tem validade fiscal.</p></div>'.$blocoGerarNota.'</div>');
             }
 
             if(file_exists($pathSavedPdfNota))
@@ -280,9 +306,11 @@ add_hook('AdminAreaHeaderOutput', 1, function($vars)
                             let url = new URL(window.location.href);
                             url.searchParams.set('verificar_nota', id);
                             $.getJSON(url.toString(), function(response) {
-                                if (response.existe) {
-                                    botao.removeClass('btn-default').addClass('btn-success');
-                                }
+                                const real = Boolean(response.existe);
+                                const teste = !real && Boolean(response.teste);
+                                botao.toggleClass('btn-success',real).toggleClass('btn-info',teste)
+                                    .toggleClass('btn-default',!real && !teste)
+                                    .attr('title',real ? 'Nota fiscal disponível' : (teste ? 'Nota fiscal de homologação disponível' : 'Gerar Nota Fiscal'));
                             });
                         }
 
@@ -372,11 +400,11 @@ add_hook('AdminAreaHeaderOutput', 1, function($vars)
                             }).done(function(data) {
                                 panel.attr('data-status',data.status).attr('data-reference',data.reference);
                                 result.text(mensagemNfse(action, data, status));
-                                if (typeof data.legacy === 'boolean') {
-                                    $('.abrir-modal-nota').filter(function() {
-                                        return $(this).attr('data-id') === panel.attr('data-invoice');
-                                    }).toggleClass('btn-success',data.legacy).toggleClass('btn-default',!data.legacy);
-                                }
+                                $('.abrir-modal-nota').filter(function() {
+                                    return $(this).attr('data-id') === panel.attr('data-invoice');
+                                }).each(function() {
+                                    atualizarStatusNota($(this), panel.attr('data-invoice'));
+                                });
                                 const pdfUrl = new URL(url);
                                 pdfUrl.searchParams.set('thx_nfse_api','pdf');
                                 pdfUrl.searchParams.set('invoice_id',panel.attr('data-invoice'));

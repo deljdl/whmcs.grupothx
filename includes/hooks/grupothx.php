@@ -31,12 +31,21 @@ add_hook('EmailPreSend', 1, function($vars) {
         if (($invoice['result'] ?? '') !== 'success') {
             return;
         }
+        $notaTeste = null;
+        if ($vars['messagename'] === 'Invoice Created') {
+            require_once __DIR__ . '/aviso_envio_nota_fiscal.php';
+            $notaTeste = thxNotaFiscalNoInvoiceCreated((int)$vars['relid'], $invoice);
+        }
         require_once __DIR__ . '/../thx_payment.php';
         $dadosPagamento = thx_payment_data((int) $vars['relid'], $invoice);
         $grupothx_merge_fields = [
             'grupothx_pix_copia_e_cola' => $dadosPagamento['pix'],
             'grupothx_html_formas_pagamento' => thx_payment_html((int) $vars['relid'], $invoice, true, $dadosPagamento),
         ];
+
+        if ($notaTeste !== null) {
+            $grupothx_merge_fields['attachments'] = [$notaTeste];
+        }
 
         // Preserva os merge fields existentes dos templates Efí.
         if (($invoice['paymentmethod'] ?? '') === 'gofasgerencianetboleto') {

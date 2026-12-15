@@ -13,54 +13,72 @@ if (!defined("WHMCS")){
 require_once ROOT_WHMCS . '/tarifasTHX.php';
 
 /**
- * Primeira etapa: automatiza somente a emissão de teste.
- * Retorna false para preservar o aviso antigo fora da homologação.
+ * A marcação fiscal é a mesma do aviso antigo. Não depende do meio de pagamento.
  */
-function thxEmitirNfseAntesDoEmail(int $invoiceId): bool
+function thxClienteComNotaFiscal(array $invoice): ?array
+{
+    $clientId = (int)($invoice['userid'] ?? 0);
+    if ($clientId < 1) return null;
+    $client = localAPI('GetClientsDetails', ['clientid'=>$clientId], false);
+    return ($client['customfields7'] ?? '') === 'on' ? $client : null;
+}
+
+function thxEstadoNfseDoEnvio(): array
+{
+    static $state = null;
+    if ($state === null) {
+        try {
+            $state = ThxNfseHomologacao::environment();
+        } catch (\Throwable $e) {
+            $state = ['ambiente'=>'','pronto'=>false];
+            error_log('[THX NFS-e] Não foi possível consultar o ambiente da API.');
+        }
+    }
+    return $state;
+}
+
+/**
+ * Chamado pelo e-mail Invoice Created, inclusive no reenvio. Não consulta nem
+ * altera cobranças e não pede nova revisão fiscal.
+ */
+function thxNotaFiscalNoInvoiceCreated(int $invoiceId, array $invoice): ?array
 {
     try {
-        $state = ThxNfseHomologacao::environment();
-    } catch (\Throwable $e) {
-        error_log('[THX NFS-e] Fatura '.$invoiceId.': falha ao identificar ambiente; segue o aviso antigo.');
-        return false;
-    }
+        if ($invoiceId < 1 || !thxClienteComNotaFiscal($invoice)) return null;
+        $state = thxEstadoNfseDoEnvio();
+        // A liberação da emissão automática real ainda não faz parte do teste.
+        if (($state['ambiente'] ?? '') !== 'homologacao' || empty($state['pronto'])) return null;
 
-    if (($state['ambiente'] ?? '') !== 'homologacao') {
-        if (($state['ambiente'] ?? '') !== 'producao') {
-            error_log('[THX NFS-e] Fatura '.$invoiceId.': ambiente indisponível; segue o aviso antigo.');
-        }
-        return false;
-    }
-
-    try {
-        if (!$state['pronto']) {
-            throw new \DomainException('Ambiente de homologação indisponível.');
-        }
         ThxNfseHomologacao::setEnvironment('homologacao');
-        $invoice = ThxNfseHomologacao::invoice($invoiceId);
         $dir = ThxNfseHomologacao::directory(true);
-        // Sem reemissão e sem publicar o PDF de teste no caminho lido pela cobrança.
-        $result = ThxNfseHomologacao::operate($invoice, $dir, 'emitir', [], true);
+        $fatura = ThxNfseHomologacao::invoice($invoiceId);
+        // A referência é consultada antes de emitir; uma nota já autorizada
+        // recupera só o PDF, se faltar. Não use reissue neste fluxo.
+        $result = ThxNfseHomologacao::operate($fatura, $dir, 'emitir', [], true);
+        if ($result['status'] !== 'autorizada' || empty($result['pdf'])) {
+            error_log('[THX NFS-e] Fatura '.$invoiceId.': não há PDF autorizado para enviar ('.$result['status'].').');
+            return null;
+        }
 
-        if ($result['status'] !== 'autorizada') {
-            error_log('[THX NFS-e] Fatura '.$invoiceId.' em homologação: '.$result['status'].'.');
-            return true;
-        }
-        if (empty($result['pdf'])) {
-            error_log('[THX NFS-e] Fatura '.$invoiceId.' autorizada em homologação, mas sem PDF. Nenhum envio foi feito.');
-            return true;
-        }
-        if (!empty($result['new_authorization'])) {
-            $pdf = ThxNfseHomologacao::pdfPath($dir, $result['reference'], 'autorizada');
+        $pdf = ThxNfseHomologacao::pdfPath($dir, $result['reference'], 'autorizada');
+        try {
+            // Primeiro envio e reenvio usam o mesmo remetente, destinatários e
+            // preferências do botão manual, sem gerar uma segunda nota.
             thxEnviarNotaFiscal($invoiceId, $pdf, true);
+        } catch (\Throwable $e) {
+            error_log('[THX NFS-e] Fatura '.$invoiceId.': envio fiscal incompleto ('.get_class($e).').');
         }
-    } catch (\DomainException $e) {
-        // Use apenas o motivo conhecido, sem os dados do tomador nem o conteúdo da API.
-        error_log('[THX NFS-e] Homologação: operação não concluída para a fatura '.$invoiceId.'. Confira a nota no painel.');
+
+        // Em teste, entregue também junto à cobrança, sem criar uma URL pública
+        // para o documento. Respeite o modo de envio de teste já existente.
+        if (defined('DEBUG_NOTAS') && DEBUG_NOTAS) return null;
+        $data = @file_get_contents($pdf, false, null, 0, 15*1024*1024+1);
+        if (!is_string($data) || strlen($data) > 15*1024*1024 || strncmp($data,'%PDF-',5) !== 0) return null;
+        return ['filename'=>'Teste - Grupo THX - Nota Fiscal da Fatura '.$invoiceId.'.pdf','data'=>$data];
     } catch (\Throwable $e) {
-        error_log('[THX NFS-e] Fatura '.$invoiceId.': '.get_class($e).' em '.basename($e->getFile()).':'.$e->getLine().'.');
+        error_log('[THX NFS-e] Fatura '.$invoiceId.' sem envio fiscal: '.get_class($e).' no Invoice Created.');
+        return null;
     }
-    return true;
 }
 
 add_hook('InvoiceCreationPreEmail', 1, function($vars) {
@@ -107,39 +125,13 @@ add_hook('InvoiceCreationPreEmail', 1, function($vars) {
 			return;
 		}
 
-		$dadosCliente =
-			localAPI(
-				'GetClientsDetails',
-				array(
-					'clientid' =>
-						$invoice['userid']
-				),
-				false
-			);
-
-		logModuleCall(
-			'/includes/hooks/aviso_envio_nota_fiscal.php',
-			__FUNCTION__,
-			$dadosCliente,
-			'',
-			$dadosCliente
-		);
-
-		if(
-			empty(
-				$dadosCliente['customfields7']
-			)
-			||
-			$dadosCliente['customfields7']
-				!= 'on'
-		){
-			return;
-		}
+        $dadosCliente = thxClienteComNotaFiscal($invoice);
+        if (!$dadosCliente) return;
 
         $invoiceId = filter_var($vars['invoiceid'], FILTER_VALIDATE_INT, ['options'=>['min_range'=>1]]);
-        if (!$invoiceId || thxEmitirNfseAntesDoEmail($invoiceId)) {
-            return;
-        }
+        // Na homologação, somente Invoice Created emite e envia a nota.
+        // O aviso antigo em produção permanece até a virada ser aprovada.
+        if (!$invoiceId || (thxEstadoNfseDoEnvio()['ambiente'] ?? '') === 'homologacao') return;
 
         $invoiceItens = Capsule::select('SELECT * FROM tblinvoiceitems WHERE invoiceid = ?', [$invoiceId]);
 
