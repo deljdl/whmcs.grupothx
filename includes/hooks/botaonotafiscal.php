@@ -483,6 +483,32 @@ no valor de *R$ {$dadosCliente[0]->total}* já foi emitida e enviada aqui e *em 
                             });
                         }
 
+                        function mensagemNfse(action, data, statusAnterior) {
+                            const raw = String(data.message || '').trim();
+                            let detalhe = raw.replace(/^HTTP [1-5][0-9]{2}:\s*/, '')
+                                .replace(/^(?:API:|Situação fiscal:)\s*[a-z_]+\.\s*/i, '');
+                            const erro = action === 'cancelar' ? 'Erro ao cancelar a nota fiscal.' : 'Erro ao emitir a nota fiscal.';
+                            let mensagem;
+                            if (data.status === 'autorizada' && action === 'emitir') {
+                                const jaEmitida = statusAnterior === 'autorizada' || /^Nota já autorizada\./i.test(raw);
+                                mensagem = jaEmitida ? 'A nota fiscal já está emitida. Nenhuma nota nova foi gerada.' : 'Nota fiscal emitida com sucesso.';
+                                detalhe = detalhe.replace(/^Nota já autorizada\. Nenhuma nova emissão foi feita\.\s*/i,'');
+                            } else if (data.status === 'cancelada') {
+                                mensagem = action === 'cancelar' ? 'Nota fiscal cancelada com sucesso.' : 'A nota fiscal está cancelada.';
+                            } else if (data.status === 'cancelamento_pendente') {
+                                mensagem = 'Cancelamento aguardando confirmação.';
+                            } else if (['reservada','pendente','enviando'].includes(data.status)) {
+                                mensagem = 'Emissão aguardando confirmação.';
+                            } else if (data.status === 'indeterminado') {
+                                mensagem = action === 'cancelar' ? 'Não foi possível confirmar o cancelamento.' : 'Não foi possível confirmar a emissão.';
+                            } else {
+                                mensagem = erro;
+                            }
+                            const fatura = /^fatura-(\d+)(?:-R\d+)?$/.exec(String(data.reference || ''));
+                            if (fatura) mensagem += ' Fatura nº ' + fatura[1] + '.';
+                            return mensagem + (detalhe ? ' ' + detalhe : '');
+                        }
+
                         $(document).on('click', '.thx-nfse-action', function() {
                             const panel = $(this).closest('.thx-nfse-homolog');
                             const clicked = $(this);
@@ -493,7 +519,7 @@ no valor de *R$ {$dadosCliente[0]->total}* já foi emitida e enviada aqui e *em 
                             const environment = panel.attr('data-environment');
                             const production = environment === 'producao';
                             const reissue = action === 'emitir' && status === 'cancelada';
-                            if (production && !window.confirm(action === 'emitir' ? 'Emitir NFS-e REAL em produção?' : 'Cancelar NFS-e REAL em produção?')) return;
+                            if (production && !window.confirm(action === 'emitir' ? 'Confirmar a emissão desta nota fiscal com validade fiscal?' : 'Confirmar o cancelamento desta nota fiscal?')) return;
                             if (!production && reissue && !window.confirm('Solicitar reemissão em homologação após o cancelamento de ' + ref + '?')) return;
                             if (!production && action === 'cancelar' && status === 'autorizada' && !window.confirm('Cancelar a nota de homologação ' + ref + '?')) return;
                             const result = panel.find('.thx-nfse-result');
@@ -503,7 +529,7 @@ no valor de *R$ {$dadosCliente[0]->total}* já foi emitida e enviada aqui e *em 
                             clicked.empty()
                                 .append('<i class="fas fa-spinner fa-spin" aria-hidden="true"></i>')
                                 .append(document.createTextNode(' Aguarde…'));
-                            result.text('Consultando a API de NFS-e…');
+                            result.text(action === 'cancelar' ? 'Solicitando o cancelamento…' : 'Processando a nota fiscal…');
                             const url = new URL(panel.attr('data-endpoint'),window.location.origin);
                             url.searchParams.set('thx_nfse_api',action);
                             $.ajax({
@@ -513,7 +539,7 @@ no valor de *R$ {$dadosCliente[0]->total}* já foi emitida e enviada aqui e *em 
                                       motivo:panel.find('.thx-nfse-reason').val(),justificativa:panel.find('.thx-nfse-text').val()}
                             }).done(function(data) {
                                 panel.attr('data-status',data.status).attr('data-reference',data.reference);
-                                result.text(data.reference + ' · ' + data.message);
+                                result.text(mensagemNfse(action, data, status));
                                 if (typeof data.legacy === 'boolean') {
                                     $('.abrir-modal-nota').filter(function() {
                                         return $(this).attr('data-id') === panel.attr('data-invoice');
@@ -529,7 +555,9 @@ no valor de *R$ {$dadosCliente[0]->total}* já foi emitida e enviada aqui e *em 
                                 const detail = reason === 'parsererror' ? 'O painel devolveu uma resposta que não era JSON.'
                                     : reason === 'timeout' ? 'O painel demorou demais para responder.'
                                     : 'O painel não confirmou o resultado da operação.';
-                                result.text(xhr.responseJSON?.message || code + ': ' + detail + ' Isso não indica duplicidade.');
+                                const erro = action === 'cancelar' ? 'Erro ao cancelar a nota fiscal.' : 'Erro ao emitir a nota fiscal.';
+                                const detalhe = xhr.responseJSON?.message || detail + ' (' + code + ')';
+                                result.text(erro + ' ' + detalhe);
                             }).always(function() {
                                 clicked.text(caption);
                                 panel.removeAttr('aria-busy');

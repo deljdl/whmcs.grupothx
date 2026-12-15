@@ -2046,11 +2046,11 @@ final class ThxNfseHomologacao
         $status = $esc($row->fiscal_status ?? 'não emitida');
         $ambiente = $esc($api['ambiente']);
         $production = $ambiente === 'producao';
-        $title = $production ? 'NFS-e via API (Produção)' : 'NFS-e via API (Homologação)';
+        $title = $production ? 'NFS-e via API' : 'NFS-e via API (Homologação)';
         $subtitle = !$api['pronto'] ? 'Ambiente não disponível ou ainda não validado. Nenhuma ação fiscal será executada.'
             : ($production ? 'Operações manuais com validade fiscal. Nenhum envio automático.' : 'Sem validade fiscal. Nenhum aviso é enviado ao cliente.');
-        $emitLabel = $production ? 'Emitir via API (Produção)' : 'Emitir via API (Teste)';
-        $cancelLabel = $production ? 'Cancelar via API (Produção)' : 'Cancelar via API (Teste)';
+        $emitLabel = $production ? 'Emitir NFS-e' : 'Emitir via API (Teste)';
+        $cancelLabel = $production ? 'Cancelar NFS-e' : 'Cancelar via API (Teste)';
         $emitDisabled = $api['pronto'] ? '' : ' disabled';
         $ref = $esc($row->reference ?? '');
         $cancelDisabled = $api['pronto'] && in_array($status,['autorizada','cancelada','cancelamento_pendente'],true) ? '' : ' disabled';
