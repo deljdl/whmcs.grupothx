@@ -114,11 +114,11 @@ function thxEnviarNotaFiscal(int $idFaturaParaEnvio, string $pathSavedPdfNota, b
     if (!$dadosCliente) throw new \DomainException('Cliente da fatura não encontrado.');
     $cliente = $dadosCliente[0];
     $debug = defined('DEBUG_NOTAS') && DEBUG_NOTAS;
-    // Nunca publique ou encurte o caminho privado do PDF de homologação.
+    // O link sai apenas da cópia salva no caminho canônico do WHMCS.
     $esc = static fn($text): string => htmlspecialchars((string)$text, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
     $linkNota = '';
     $linkHtml = '';
-    if (!$homologacao) {
+    if ($pathSavedPdfNota === ThxNfseHomologacao::legacyPath($idFaturaParaEnvio)) {
         $url = rtrim(HTTP_WHMCS, '/').'/thx/notasfiscais/'.basename($pathSavedPdfNota);
         $linkNota = getUrlCurta($url, '', '', '', '', 5) ?: $url;
         $linkHtml = '<p>Você também pode baixar sua nota fiscal <strong><a target="_blank" href="'.$esc($linkNota).'">clicando aqui</a>.</strong></p>';
@@ -205,7 +205,8 @@ function thxEnviarNotaFiscal(int $idFaturaParaEnvio, string $pathSavedPdfNota, b
     $whatsapp = isset($dadosContato[0]->value) && $dadosContato[0]->value != 'on' ? ($dadosContato[1]->value ?? '') : '';
     if ($homologacao) {
         $msg = "Olá *{$cliente->firstname}* 👋,\n\n[Homologação] Nota fiscal de teste da fatura #{$idFaturaParaEnvio} emitida. Sem validade fiscal."
-            .($emailEnviado ? ' O PDF foi enviado por e-mail.' : '');
+            .($emailEnviado ? ' O PDF foi enviado por e-mail.' : '')
+            .($linkNota !== '' ? "\n\nBaixar nota de teste:\n{$linkNota}" : '');
     } else {
         $msg = "Olá *{$cliente->firstname}* 👋,\n\nSua *Nota Fiscal* referente aos serviços da fatura *#{$idFaturaParaEnvio}*"
             ." no valor de *R$ {$cliente->total}* já foi emitida"
@@ -231,7 +232,7 @@ function thxEnviarNotaFiscal(int $idFaturaParaEnvio, string $pathSavedPdfNota, b
     return ['userid'=>(int)$cliente->userid, 'email'=>$emailEnviado];
 }
 
-function getNotaFiscal($idFatura, $class='btn-copy btn-nota', $style = 'display: block')
+function getNotaFiscal($idFatura, $class='btn-copy btn-nota', $style = 'display: block', $mostrarNotaTeste = false)
 {
     $arquivo = md5(NOTAS_TOKEN . $idFatura) . '.pdf';
 
@@ -241,7 +242,8 @@ function getNotaFiscal($idFatura, $class='btn-copy btn-nota', $style = 'display:
         return '';
     }
     try {
-        if (ThxNfseHomologacao::legacyTestPdf((int)$idFatura)) return '';
+        $teste = ThxNfseHomologacao::legacyTestPdf((int)$idFatura);
+        if ($teste && !$mostrarNotaTeste) return '';
     } catch (\Throwable $e) {
         error_log('THX NFS-e: não foi possível conferir o ambiente do PDF na cobrança.');
         return '';
@@ -250,10 +252,12 @@ function getNotaFiscal($idFatura, $class='btn-copy btn-nota', $style = 'display:
     $url = rtrim(HTTP_WHMCS, '/') . '/thx/notasfiscais/' . $arquivo;
 
     return sprintf(
-        '<a href="%s" target="_blank" title="Baixar Nota Fiscal" class="%s" style="%s">📄 Baixar Nota Fiscal</a>',
+        '<a href="%s" target="_blank" title="%s" class="%s" style="%s">📄 %s</a>',
         $url,
+        $teste ? 'Baixar Nota Fiscal de Teste' : 'Baixar Nota Fiscal',
         $class,
-        $style
+        $style,
+        $teste ? 'Baixar Nota Fiscal de Teste' : 'Baixar Nota Fiscal'
     );
 }
 
@@ -1877,7 +1881,7 @@ final class ThxNfseHomologacao
         return is_string($hash) && is_string($otherHash) && hash_equals($hash,$otherHash);
     }
 
-    public static function legacyTestPdf(int $id): bool
+    public static function legacyTestPdf(int $id, bool $confirmarArquivo = false): bool
     {
         $dest = self::legacyPath($id);
         if (!is_file($dest) || !Capsule::schema()->hasTable(self::TABLE)) return false;
@@ -1886,6 +1890,7 @@ final class ThxNfseHomologacao
         try {
             $dir = self::directory(false,'homologacao');
         } catch (\DomainException $e) {
+            if ($confirmarArquivo) return false;
             // Sem o arquivo privado para comparar, não reenvie uma possível nota de teste.
             foreach ($rows as $row) if (!empty($row->access_key)) return true;
             return false;
@@ -1920,7 +1925,15 @@ final class ThxNfseHomologacao
     public static function publishLegacyPdf(string $source,int $id): void
     {
         $dest = self::legacyPath($id);
-        if (self::samePdf($source,$dest)) return;
+        if (self::samePdf($source,$dest)) {
+            if (!@chmod($dest,0644)) throw new \DomainException('Não foi possível liberar a leitura do PDF.');
+            return;
+        }
+        // Só a cópia comprovadamente de teste pode dar lugar a uma nota real.
+        // O documento de teste original continua no histórico privado.
+        if (self::$ambiente === 'producao' && self::legacyTestPdf($id,true) && @unlink($dest)) {
+            clearstatcache(true,$dest);
+        }
         if (file_exists($dest) || is_link($dest)) throw new \DomainException('Já existe outro PDF no destino da fatura. Não foi sobrescrito.');
         $folder = dirname($dest);
         if (!is_dir($folder) && !@mkdir($folder,0755,true) && !is_dir($folder)) {
@@ -1938,7 +1951,7 @@ final class ThxNfseHomologacao
         $ok = false;
         try {
             $length = filesize($source);
-            $ok = $length > 0 && @chmod($dest,self::$ambiente==='producao' ? 0644 : 0600) && stream_copy_to_stream($input,$output) === $length && fflush($output);
+            $ok = $length > 0 && @chmod($dest,0644) && stream_copy_to_stream($input,$output) === $length && fflush($output);
         } finally {
             fclose($input);
             fclose($output);
@@ -1976,10 +1989,10 @@ final class ThxNfseHomologacao
         return ['reference'=>$ref,'status'=>$status,'pdf'=>$ready,'legacy'=>is_file(self::legacyPath($id)),'message'=>$msg];
     }
 
-    public static function operate(object $invoice,string $dir,string $op,array $input,bool $privatePdfOnly = false): array
+    public static function operate(object $invoice,string $dir,string $op,array $input,bool $automatico = false): array
     {
         $id = (int)$invoice->id;
-        if ($op==='emitir' && (self::$ambiente==='producao' || $privatePdfOnly)) {
+        if ($op==='emitir' && (self::$ambiente==='producao' || $automatico)) {
             $status = Capsule::table('tblinvoices')->where('id',$id)->value('status');
             $cancelled = ['cancelled','canceled'];
             $orderCancelled = Capsule::table('tblorders')->where('invoiceid',$id)->whereIn('status',['Cancelled','Canceled'])->exists();
@@ -1998,7 +2011,8 @@ final class ThxNfseHomologacao
         try {
             $row = self::lookup($id);
             if (!$row && $op === 'cancelar') throw new \DomainException('Não há nota emitida por esta integração para cancelar. Consulte pelo botão Emitir via API.');
-            if (!$row && is_file(ROOT_WHMCS.'/thx/notasfiscais/'.md5(NOTAS_TOKEN.$id).'.pdf')) {
+            if (!$row && is_file(self::legacyPath($id))
+                && !(self::$ambiente === 'producao' && self::legacyTestPdf($id,true))) {
                 throw new \DomainException('A fatura já tem um PDF no fluxo antigo. Confirme o histórico antes de tentar emitir outra nota.');
             }
             $revision = (int)($row->revision ?? 0);
@@ -2018,24 +2032,16 @@ final class ThxNfseHomologacao
             }
             if ($op === 'cancelar') return self::cancelNote($dir,$row,$remote,$found,$input);
             $new = !$row;
-            $applyEmission = static function (array $result, ?string $message, bool $submitted = false) use ($dir,$ref,$row,$privatePdfOnly): array {
-                $output = self::applyResult($dir,$ref,$result,$message,!$privatePdfOnly);
-                if ($privatePdfOnly) {
-                    $output['new_authorization'] = $result[0] === 'autorizada'
-                        && ($submitted || ($row && $row->fiscal_status !== 'autorizada'));
-                }
-                return $output;
-            };
             if ($new && $found) {
                 Capsule::table(self::table())->insert(['reference'=>$ref,'invoice_id'=>$id,'revision'=>$revision,'fiscal_status'=>$found[0]]);
-                return $applyEmission($found,self::describe($remote));
+                return self::applyResult($dir,$ref,$found,self::describe($remote));
             }
             if ($row && $found && !in_array($found[0],['reservada','pendente'],true)) {
                 if ($row->cancel_payload && $found[0] === 'autorizada') {
                     return ['reference'=>$ref,'status'=>'cancelamento_pendente','pdf'=>false,
                         'message'=>'O cancelamento ainda precisa ser conferido. Use Cancelar via API para verificar a solicitação original.'];
                 }
-                return $applyEmission($found,$found[0] === 'autorizada' ? 'Nota já autorizada. Nenhuma nova emissão foi feita.' : ($found[0] === 'rejeitada' ? self::describe($remote) : null));
+                return self::applyResult($dir,$ref,$found,$found[0] === 'autorizada' ? 'Nota já autorizada. Nenhuma nova emissão foi feita.' : ($found[0] === 'rejeitada' ? self::describe($remote) : null));
             }
             $missing = $remote[0] === 404 && ($remote[1]['codigo'] ?? '') === 'NAO_ENCONTRADO';
             if (!$missing && !in_array($found[0] ?? '', ['reservada','pendente'],true)) {
@@ -2049,12 +2055,12 @@ final class ThxNfseHomologacao
             if ($new) Capsule::table(self::table())->insert(['reference'=>$ref,'invoice_id'=>$id,'revision'=>$revision,'payload'=>$body,'fiscal_status'=>'reservada']);
             $reply = self::request([],$body);
             $result = self::readResult($reply,$ref);
-            if ($result) return $applyEmission($result,self::describe($reply),true);
+            if ($result) return self::applyResult($dir,$ref,$result,self::describe($reply));
             $message = self::describe($reply);
             if (in_array($reply[0],[0,202,503],true) || $reply[1] === null || ($reply[1]['codigo'] ?? '') === 'EMISSAO_REJEITADA') {
                 $check = self::request(['referencia'=>$ref]);
                 $result = self::readResult($check,$ref);
-                if ($result) return $applyEmission($result,self::describe($check),true);
+                if ($result) return self::applyResult($dir,$ref,$result,self::describe($check));
             }
             $status = $reply[0] === 409 ? 'conflito' : ($reply[0] === 422 ? 'rejeitada' : 'indeterminado');
             self::patch($ref,['fiscal_status'=>$status]);

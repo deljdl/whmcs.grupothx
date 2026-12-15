@@ -58,7 +58,7 @@ function thx_payment_data($invoiceId, $invoice)
     return $data;
 }
 
-function thx_payment_html($invoiceId, $invoice, $email = false, $data = null)
+function thx_payment_html($invoiceId, $invoice, $email = false, $data = null, $mostrarNotaTeste = false)
 {
     $data = $data ?? thx_payment_data($invoiceId, $invoice);
     $pixCode = htmlspecialchars($data['pix'], ENT_QUOTES, 'UTF-8');
@@ -121,7 +121,7 @@ function thx_payment_html($invoiceId, $invoice, $email = false, $data = null)
 
     if ($email) {
         return '<table width="100%"><tbody>
-            <tr><td colspan="2">' . getNotaFiscal($invoiceId, 'btn-copy btn-nota', 'display:block;background:#1a3c6a;color:white;text-decoration:none;padding:6px 10px;text-align:right;font-weight:bold;') . '</td></tr>
+            <tr><td colspan="2">' . getNotaFiscal($invoiceId, 'btn-copy btn-nota', 'display:block;background:#1a3c6a;color:white;text-decoration:none;padding:6px 10px;text-align:right;font-weight:bold;', $mostrarNotaTeste) . '</td></tr>
             <tr style="background-color:red;color:#fff;padding:7px 15px;font-weight:bold;height:17px">
             <td style="padding:5px 10px" colspan="2">Vencimento: ' . $vencimento . '</td></tr>'
             . $boleto . $pix . '</tbody></table>';

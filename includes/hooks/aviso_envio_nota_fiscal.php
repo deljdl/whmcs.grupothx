@@ -41,13 +41,13 @@ function thxEstadoNfseDoEnvio(): array
  * Chamado pelo e-mail Invoice Created, inclusive no reenvio. Não consulta nem
  * altera cobranças e não pede nova revisão fiscal.
  */
-function thxNotaFiscalNoInvoiceCreated(int $invoiceId, array $invoice): ?array
+function thxNotaFiscalNoInvoiceCreated(int $invoiceId, array $invoice): bool
 {
     try {
-        if ($invoiceId < 1 || !thxClienteComNotaFiscal($invoice)) return null;
+        if ($invoiceId < 1 || !thxClienteComNotaFiscal($invoice)) return false;
         $state = thxEstadoNfseDoEnvio();
         // A liberação da emissão automática real ainda não faz parte do teste.
-        if (($state['ambiente'] ?? '') !== 'homologacao' || empty($state['pronto'])) return null;
+        if (($state['ambiente'] ?? '') !== 'homologacao' || empty($state['pronto'])) return false;
 
         ThxNfseHomologacao::setEnvironment('homologacao');
         $dir = ThxNfseHomologacao::directory(true);
@@ -57,10 +57,15 @@ function thxNotaFiscalNoInvoiceCreated(int $invoiceId, array $invoice): ?array
         $result = ThxNfseHomologacao::operate($fatura, $dir, 'emitir', [], true);
         if ($result['status'] !== 'autorizada' || empty($result['pdf'])) {
             error_log('[THX NFS-e] Fatura '.$invoiceId.': não há PDF autorizado para enviar ('.$result['status'].').');
-            return null;
+            return false;
         }
 
-        $pdf = ThxNfseHomologacao::pdfPath($dir, $result['reference'], 'autorizada');
+        $pdf = ThxNfseHomologacao::legacyPath($invoiceId);
+        $historico = ThxNfseHomologacao::pdfPath($dir, $result['reference'], 'autorizada');
+        if (!ThxNfseHomologacao::samePdf($pdf,$historico)) {
+            error_log('[THX NFS-e] Fatura '.$invoiceId.': PDF autorizado não foi publicado no caminho padrão.');
+            return false;
+        }
         try {
             // Primeiro envio e reenvio usam o mesmo remetente, destinatários e
             // preferências do botão manual, sem gerar uma segunda nota.
@@ -69,15 +74,10 @@ function thxNotaFiscalNoInvoiceCreated(int $invoiceId, array $invoice): ?array
             error_log('[THX NFS-e] Fatura '.$invoiceId.': envio fiscal incompleto ('.get_class($e).').');
         }
 
-        // Em teste, entregue também junto à cobrança, sem criar uma URL pública
-        // para o documento. Respeite o modo de envio de teste já existente.
-        if (defined('DEBUG_NOTAS') && DEBUG_NOTAS) return null;
-        $data = @file_get_contents($pdf, false, null, 0, 15*1024*1024+1);
-        if (!is_string($data) || strlen($data) > 15*1024*1024 || strncmp($data,'%PDF-',5) !== 0) return null;
-        return ['filename'=>'Teste - Grupo THX - Nota Fiscal da Fatura '.$invoiceId.'.pdf','data'=>$data];
+        return !(defined('DEBUG_NOTAS') && DEBUG_NOTAS);
     } catch (\Throwable $e) {
         error_log('[THX NFS-e] Fatura '.$invoiceId.' sem envio fiscal: '.get_class($e).' no Invoice Created.');
-        return null;
+        return false;
     }
 }
 
