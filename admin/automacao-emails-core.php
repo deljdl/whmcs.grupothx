@@ -1079,7 +1079,7 @@ function gerarMensagemWhatsApp($emails, $dominio)
     <textarea id="textoWhatsApp">'.htmlspecialchars($texto).'</textarea>';
 }
 
-// Indicadores independentes do botão que altera somente o envio.
+// Indicador somente de leitura, independente do botão de envio.
 function renderRestricoesRecebimentoLoginEmail(array $email)
 {
     $restricoes = [
@@ -1087,21 +1087,24 @@ function renderRestricoesRecebimentoLoginEmail(array $email)
         'suspended_login' => 'Login',
     ];
     $estados = [];
+    $bloqueado = false;
     foreach ($restricoes as $campo => $rotulo) {
         $valor = $email[$campo] ?? null;
         if (in_array($valor, [1, '1', true], true)) {
-            $classe = 'label label-warning';
+            $bloqueado = true;
             $estado = 'bloqueado';
         } elseif (in_array($valor, [0, '0', false], true)) {
-            $classe = 'text-muted';
             $estado = 'liberado';
         } else {
-            $classe = 'label label-default';
             $estado = 'não informado';
         }
-        $estados[] = '<span class="'.$classe.'">'.htmlspecialchars($rotulo.': '.$estado, ENT_QUOTES, 'UTF-8').'</span>';
+        $estados[] = $rotulo.': '.$estado;
     }
-    return '<div class="small" style="margin-top:4px;line-height:1.8">'.implode(' &middot; ', $estados).'</div>';
+
+    $titulo = htmlspecialchars(implode(' · ', $estados), ENT_QUOTES, 'UTF-8');
+    $icone = $bloqueado ? 'fa-exclamation-triangle text-warning' : 'fa-info-circle text-muted';
+    return '<span role="img" aria-label="'.$titulo.'" title="'.$titulo.'" style="margin-left:4px;cursor:help">'
+        .'<i class="fa '.$icone.'" aria-hidden="true"></i></span>';
 }
 
 function renderListaEmails($emailsValidos, $countEmails, $percentual, $hospedagem, $quota, $emailsSubdominios)
@@ -1308,8 +1311,8 @@ function renderTabelaEmails($emails, $hospedagem)
                     // Selo API contendo o retorno bruto para debug individual
                     //$labels[] = '<span class="label label-default" style="cursor:help" title="'.htmlspecialchars(json_encode($email)).'">API</span>';
 
-                    echo '<div>' . implode(' ', $labels) . '</div>';
-                    echo renderRestricoesRecebimentoLoginEmail($email);
+                    echo '<span style="white-space:nowrap">' . implode(' ', $labels)
+                        . renderRestricoesRecebimentoLoginEmail($email) . '</span>';
                     ?>
                 </td>
 
@@ -1448,7 +1451,7 @@ function renderTabelaLimpezaSubdominios($dados, $hospedagem)
                         <td><?=$limiteEmail?></td>
                         <td><?=htmlspecialchars($usoEmail, ENT_QUOTES, 'UTF-8')?></td>
                         <td><?=htmlspecialchars((string)$percentualEmail, ENT_QUOTES, 'UTF-8')?>%</td>
-                        <td>
+                        <td style="white-space:nowrap">
                             <?php if($sOut == 1): ?>
                                 <button type="button" class="btn btn-xs btn-danger btnStatusEnvio" data-email="<?=htmlspecialchars($endereco, ENT_QUOTES, 'UTF-8')?>" data-status="desbloquear" title="Envio bloqueado — clique para desbloquear"><i class="fa fa-unlock"></i> Desbloquear Envio</button>
                             <?php else: ?>
