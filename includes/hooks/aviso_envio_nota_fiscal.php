@@ -16,13 +16,8 @@ require_once ROOT_WHMCS . '/tarifasTHX.php';
  * Primeira etapa: automatiza somente a emissão de teste.
  * Retorna false para preservar o aviso antigo fora da homologação.
  */
-function thxEmitirNfseAntesDoEmail(int $invoiceId, string $emailCliente): bool
+function thxEmitirNfseAntesDoEmail(int $invoiceId): bool
 {
-    // Teste só para os cadastros do administrador, sem alterar os destinatários.
-    if (!thxClienteTesteNfse($emailCliente)) {
-        return false;
-    }
-
     try {
         $state = ThxNfseHomologacao::environment();
     } catch (\Throwable $e) {
@@ -31,8 +26,9 @@ function thxEmitirNfseAntesDoEmail(int $invoiceId, string $emailCliente): bool
     }
 
     if (($state['ambiente'] ?? '') !== 'homologacao') {
-        $ambiente = ($state['ambiente'] ?? '') === 'producao' ? 'produção' : 'indisponível';
-        error_log('[THX NFS-e] Fatura '.$invoiceId.': API em '.$ambiente.'; segue o aviso antigo.');
+        if (($state['ambiente'] ?? '') !== 'producao') {
+            error_log('[THX NFS-e] Fatura '.$invoiceId.': ambiente indisponível; segue o aviso antigo.');
+        }
         return false;
     }
 
@@ -141,7 +137,7 @@ add_hook('InvoiceCreationPreEmail', 1, function($vars) {
 		}
 
         $invoiceId = filter_var($vars['invoiceid'], FILTER_VALIDATE_INT, ['options'=>['min_range'=>1]]);
-        if (!$invoiceId || thxEmitirNfseAntesDoEmail($invoiceId, (string)($dadosCliente['email'] ?? ''))) {
+        if (!$invoiceId || thxEmitirNfseAntesDoEmail($invoiceId)) {
             return;
         }
 
