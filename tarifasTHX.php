@@ -188,7 +188,7 @@ function thxEnviarNotaFiscal(int $idFaturaParaEnvio, string $pathSavedPdfNota, b
     $email->From = 'financeiro@grupothx.com.br';
     $email->FromName = 'Grupo THX';
     $email->Subject = 'Grupo THX - Nota Fiscal da Fatura '.$idFaturaParaEnvio;
-    $email->Body = $html;
+    $email->Body = thxRenderizarPromocaoEmail($html, (int)$cliente->userid);
     $email->AddAddress($debug ? 'deljdl+'.rand(1,1000).'@gmail.com' : $cliente->email, $cliente->firstname);
     $email->AddBcc(THX_NFSE_EMAIL_ADMIN, $cliente->firstname);
     foreach ($contatosCliente as $contato) {
@@ -381,7 +381,7 @@ function executarRequisicaoWHM($server, $params)
     );
 }
 
-function getPromocao($slugOrId = null)
+function getPromocao($slugOrId = null, bool $montarHtml = true)
 {
 	if ($slugOrId === null) {
 		$campanha = Capsule::table('mod_promocoes_thx')->where('ativo', 1)->orderByDesc('divulgar_email')->inRandomOrder()->first();
@@ -407,6 +407,10 @@ function getPromocao($slugOrId = null)
 
 	$url = HTTP_WHMCS . '/thx/promocao/'.$campanha->slug;
 	$urlImg = HTTP_WHMCS . '/thx/promocao/' . $campanha->imagem;
+    if (!$montarHtml) {
+        $campanha->urlImg = $urlImg;
+        return $campanha;
+    }
 
 	$tituloSeo = $campanha->seo_titulo ?: $campanha->titulo;
 	if (!str_contains(mb_strtolower($tituloSeo), 'grupo thx')) {
@@ -430,6 +434,47 @@ function getPromocao($slugOrId = null)
 	return $campanha;
 }
 
+
+/** Mesmo banner para templates do WHMCS e e-mails montados diretamente em PHP. */
+function thxPromocaoEmailHtml(int $clienteId = 0): string
+{
+    static $renderizados = [];
+    if (array_key_exists($clienteId, $renderizados)) return $renderizados[$clienteId];
+    $renderizados[$clienteId] = '';
+
+    try {
+        // O site mantém a montagem completa; o e-mail só precisa dos dados.
+        $campanha = getPromocao(null, false);
+        $slug = (string)($campanha->slug ?? '');
+        if (!$campanha || !preg_match('/^[a-z0-9]+(?:-[a-z0-9]+)*$/D', $slug)) return '';
+
+        $base = rtrim(HTTP_WHMCS, '/').'/thx/promocao/';
+        $url = $base.rawurlencode($slug);
+        if ($clienteId > 0) {
+            $token = criptX($clienteId.'|'.(int)$campanha->id);
+            if ($token !== '') $url .= '/'.rawurlencode($token);
+        }
+        // Se o encurtador falhar, a promoção continua disponível no link original.
+        $linkCurto = @getUrlCurta($url, '', '', '', '', 3);
+        if (is_string($linkCurto) && preg_match('~^https?://~i', $linkCurto)) $url = $linkCurto;
+        $img = !empty($campanha->imagem) ? $campanha->urlImg : $base.'og-image.jpg';
+        $esc = static fn($valor): string => htmlspecialchars((string)$valor, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        $titulo = $esc($campanha->titulo ?? 'Promoção Grupo THX');
+        return $renderizados[$clienteId] = '<a href="'.$esc($url).'">'
+            .'<img style="width:100%; max-width:700px;" src="'.$esc($img).'" alt="'.$titulo.'" title="'.$titulo.'" />'
+            .'</a>';
+    } catch (\Throwable $e) {
+        // A publicidade não deve impedir o envio de uma cobrança ou nota.
+        error_log('Promoções THX: não foi possível montar o banner para e-mail.');
+        return '';
+    }
+}
+
+function thxRenderizarPromocaoEmail(string $html, int $clienteId = 0): string
+{
+    return preg_replace_callback('/\{\s*\$promocoes_thx_html\s*\}/',
+        static fn(): string => thxPromocaoEmailHtml($clienteId), $html) ?? $html;
+}
 
 function getPromocoes($excluirId = 0)
 {
