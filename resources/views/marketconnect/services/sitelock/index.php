@@ -1,11 +1,11 @@
-<?php //ICB0 82:0 83:1074 84:1422                                             ?><?php //00cba
+<?php //ICB0 82:0 83:1070 84:141e                                             ?><?php //00cba
 // *************************************************************************
 // *                                                                       *
 // * WHMCS - The Complete Client Management, Billing & Support Solution    *
 // * Copyright (c) WHMCS Ltd. All Rights Reserved,                         *
-// * Version: 9.1.2 (9.1.2-release.1)                                      *
-// * BuildId: 9a43cd4ae6.1390                                              *
-// * Build Date: 19 Nov 2026                                               *
+// * Version: 9.1.3 (9.1.3-release.1)                                      *
+// * BuildId: 9608d515fe.1439                                              *
+// * Build Date: 11 Dec 2026                                               *
 // *                                                                       *
 // *************************************************************************
 // *                                                                       *
@@ -34,42 +34,42 @@
 // *************************************************************************
 if(extension_loaded('ionCube Loader')){die('The file '.__FILE__." is corrupted.\n");}echo("\nScript error: the ".(($cli=(php_sapi_name()=='cli')) ?'ionCube':'<a href="https://www.ioncube.com">ionCube</a>')." Loader for PHP needs to be installed.\n\nThe ionCube Loader is the industry standard PHP extension for running protected PHP code,\nand can usually be added easily to a PHP installation.\n\nFor Loaders please visit".($cli?":\n\nhttps://get-loader.ioncube.com\n\nFor":' <a href="https://get-loader.ioncube.com">get-loader.ioncube.com</a> and for')." an instructional video please see".($cli?":\n\nhttp://ioncu.be/LV\n\n":' <a href="http://ioncu.be/LV">http://ioncu.be/LV</a> ')."\n\n");exit(199);
 ?>
-HR+cPxmskQRm6GA9+OKiXMIGoGUaRN3d9yvlEepCqeGncNnjsnTsQnfPtJfgu35mYTLuZXQ7jnlP
-eEJj14NmmDSF0O8sBBqWjsFATW6Yg0x3OMwzX3VxPYJlxik+n9vIoNKM3UeeqKn+t98aBffL6AvU
-JyT9PFUAhbY4IbSfD+JO7F8ztn91Ta4ZsCO5fuZqiz2tNJY1mCME1TbyOx/1A5kgEJrhiHvbN9GH
-tbrZ0ub0LS3JFwEjMprMVuLlmfV2/OxxiPAM0tmOm55r2ohtD0NaSEccFuzp4cA5OZvdpyUrST9B
-EwD/TFsxud6KQ16kv79H30/47aROQMx/+AjI+W+ShFqdGj2pMjisHt/SPuNDlkEwr8ANUDSWUsAq
-lbiMtNcSQjqHQAMHOulJN77pId7RKHZhK5h5lhsIfh9yQxQtDsc+0sPLwiOkYDn5pnOV1xjgrXq4
-4PhOcJKlCKs37wjsp6b4JRL6zPMQVMOEIUQh5SeHpvWAGqddCvvk7sGV0r7YfwLNnwLiX0YSJZkb
-6YEjdHb9gHw3V2UTsUIZu7UwVgtIV6F+vF2WDgXp47zsvfwgXfMBYI5Bw/A+mt2T08TsNJw67IZu
-UHjI0yQYSrpLJignSRBGfP8glubE8gXtyJJAgfR/jmbxCFlHetulGq5tgd3A8DGBlUlPN2mt+mnz
-LEeOFwhqV8Hl2WKl7rzJTjeX5e27WD1KwSn4WFsniQgJOa7mREPDVPpsPoHOhUOjY4SXzhhCVpYq
-TidM6VURKCZLUu8RRrCuTDPNMwPWqIs7u2bYK5S8EzcyilfCr81VYb8GK8H66HB3oBLSrYidVxLG
-EI1H9FCmBirYLlESOOq1VIvCneu8gwZI+gOt9EYgRl5WFsPebFbB9B4JFlPdGQiZN1wl/xt+xT1N
-nO6WGT9GAfrlpeUmqT/7hm===
-HR+cPpNtAbg+HA+TCqc/UKJkb0PRUpJffdSwcznS12jnq3k7eyzzv/rKtgWJgSoqm0MHtWGH8hGA
-GpNJ+c1/eMgCEXQMF/pLNd3GwQ6SUOhnroeBHC5M+mjooTexw4snLfinuiaEpxCmu8ZnaeKjZ006
-p4tR2NqJr/3DQ81VAu4fXgmTTdFBWNEVclKk8uYBLxLE57tJ1q0kPKp04MiWRZXIV8M5AVD6GS8N
-YUbjBuqQ+mX9rVrsb9zvoQYAFqWQFfrdbrGAqImPIIr56QUon82aYlPWlQICFluboiosY69xvN6d
-gmP3tASIGBC3SMJ+hJUZAfBjsUHZpFnNC/+biGN4QfyPKzQ0xpKvIMANRYDKj2YZDu65QWkF7CSM
-IZSkpSM4iyvV3PfW6JrxtAsbNiJurLOE7WQ0XaFdup5inrTDQyo6xBfJ37Xtn9LodFUr86txo0nQ
-hs+ggzEJ2JZ+bSowM4VpybQ/Rqv8CgdsIy8Ya/3w0+JMlo759O43Z/dLVhXhj+5hyfp5DOQR1fzE
-OyxjV94c8FfSwiYaAka9ewhvlNjzpXyGNEIiumjP5vIIB7HQOrvnDlcEJUHnm9TW3Or0uI8MVn/+
-01hBrl/ZkepCKjQEpVvwcKu/zcuLX+15Ukc2qOz9qxNC+3NsGY5JW/qWqylWC8GTsuxQXXHhinVs
-hEUaJLI+/0N0+nrIRpdFCdyZbJh6lcLMRSn4drHS73WjCyx87T4/CHvXaHubruvzKW4lETpfy3Le
-ylHX+nM2dKB9scFejlrHfRd2K/P0QIXOn2K1+MHx5xW6hs0U8Gs+XJyGnizH/SAAvImLaEtwVK3X
-lxEnlC1G7kTYKPpbXsOgem0eAW5er0WI6z9BdWJkPk9m49HuI0h5CIVbgWG4kXHkbgyPGRwSP1sf
-61uqM1b+llxPrc4==
-HR+cPq6UwYulSky1GY1/3Udotn1zhMX3Xfvy+eBCPg2Hy0h8cx0D2fTsWXshApcEDStsxPihbDuc
-SCHMZ9SaROXn2JXElXTrUzJ8j3zrye9KfSx1vbmOty4f0v1iYeCKoRhGtfWXtjLGou3v/HJ8+bLl
-iN+Iyrb/EG/9jhpaa9sh6b3TRKnuoseMsRcLn/viZcMUEeQ+QvWfG9XoxFH6ciM9QGZTggaKAyOz
-1YxZN+nEO6gx0o+8wyk8jajgslvEFJ04wp3VCb078MsMB7uliR6oM2iM/4Q6TzMQcY7rTk7/TSJo
-8NVbAu1zA7PWD9Ndify34r2iMI/iNMifvSvWFtguDrzwzggy0AgDHTG33THq3D9b8upTSqwbB6vT
-wWec9XDSOqcBoG06Tdl4sXtJW3i8pZVKMsHeSwXdSlO4bK1EuMjMcg0b18uz3lBO1UyLhYV6wbiS
-iqG8UUPbiC/4cJ1UhzdcfPeWcgGC7VeJg6EHiI5WAYn1lrP+lJ0JIvb2mZwwDLf9YQ0nrb8shSuX
-itKihcUboKSCd+PCigJOei6uuaax2S0PJBzmAB0CX66trVBh/ZHz66mRU2VCxpJMLHWaJenywQ9U
-+MVFaqmf0gn3Yu8nqQ2AKDsKsP8FsF1pGb4SRGyLXz/nfXjV/5Ivaiv52PNNpfpNvOHGaF86vKPQ
-LhGExOuBo/2kznCoa1xPg5DrdYYwQQys49pkUDzSfvnCwLGDekdbyhvsxwmhLPeDI6qKybcw4q72
-xr62QtQ4/ocni/53iPUAyj112bvt0hn3u0KXQe1M7AGIGjOVa0z2vrcrn7/280RELPSg89dU+rNV
-jJfKnVraC3qMNv92wtYU4pz+B56K6wisNouz8SidC+DH/LkZ/v5WAGr2xzD6fwLwFsuuzUcgzXum
-bhftTUrNs88CKNwhojRioW==
+HR+cPviouu2j7TYtt85sezqQnwxZcbmzDiXInEeEx9M9oLZVhdZ6IIRHe+wzlO5WnH9xbmnbrKIH
+0PXLi+1sOBBjjUGzMJARDKajpLcIfoK0HfFMSAx8jNkOsBJ4Ew0mZ7v5lXdep7VmaDr0OXqWCw3s
+rkZTtgMAH9oCKsh9oYKndsi74UeBlhcHZnQgN0jhLCctrLYOkIWYGiFl/VF0Q5vv/XWWvCERI5n9
+mNsQH8SlUZNZ53ADxg5fp1vO0EOAnWS8k67cWEVzHGHmkaSdP4q7mAWUBRXG3SVq/CgqODlcTv+/
+Lx635yh0z1PvsBkKOfzm5mxVjT8nsQfa/VgTgNOpvZbHjR+d7jNV0n9LcZuiHSmEigtbPDE4L2xw
+HqBzMad777psuTTPxG4IulCwam+fJlvW4KN5SEW4hit7YexQOzlC6CgZ8SVt2DP3LDgGBAnfAZ2L
+l//rItxDJNJJq2MaoO2BnGTQm4NxA+Xf1Mu1f7mggm6d9KbDpcRRV55PnjSWi+odVJ95JlxSm+TM
+anx8REY5ezvSP/neoWHC5kmRivDk5XNYpajlE5WLi0GHAVsbAa/YWVOgrha7HLfo+5a1xHPt8fPs
+uW87pEH6zoBBAmVTijxlw3IydDlub/PSK9ByaXKrUSP7X3tFFt1VhjZPaDGrXnPD1J240si1O6+q
+tqj3XlVOGtf5tvSPFesVOTf/LmGXR96DUCiHn7iB34y+LwCuqzGp4TEt8/aJK+eZi9fGcIjYHavc
+qWgjOotzdITU3GdbhDx9ijeRtoegI+aToZkIxdxV6VDtNymH0olSiPnCYLqx+Za3kAjMfeuwNz6B
+v0WukmGWPUg05qeixiArgcVNXKtWi/SSgUu+Jlt3o1Xl4nMUi3IfJZcod7py5bPdeWIZZ5aaiBDT
+aD+S6IFjQJhyjJBRBmK==
+HR+cPzDZXO/NiNsWsjqGhERx8UUAGSq/RGklmvtC8mKxgrIlBrs6Je94SpdAtlfyeROe2A14xGB4
+PG0OVdnHLvaP9sxVvNGJH56STsbyZtam/+dmjIguWdF8QGNdTuEIWhUTY21Io9pEA+xkRWiSnjGa
+PflatZd8Qwigbva88vPtzU5eN6BVyXAM9YoHC+PebAzo96CiXt+Wi3P53OSKm8sQ0No3jsAFEdSi
+sxciHwXJzr6xqAZeYdhqHaj+G0OfwPfBSGqSDCykSLjtyNW4rzw8CaH/oru6wAhrPe8S+ayL4kO4
+X6G5FiK+Bd3x10HAl/2i3gi45+WjEaR/WXDfOj/8wEJej54RfqUy48Qw3luS4n/dJqofosJ+6S4v
+gg0NYL+3i+QFdr/w8l47Ss3PEt7pazebAZWr3nZCWYdBhpVU/A84vwy1OCw4zRf0xNBxK0Zsee5Z
+pqZ7hweVMq1s5x2rMKMxwyz1hHQCQPEvkqMFeuCt3ThiyReSr/MkQVY8aNhJFZ+rrKO1I5AX6HsT
+ssPF+4vxMWLGZWG4zSkcDXrBszwa2i2M6urztHfg80jZbkm/IRHWhWOB6TXCEk+equdYTsPR3GPm
+FVBKm+Nhb66H1NHWiKxeMz5KQ1Womj7WiZy3j8vWObCZlUHxYSab50s6yYHgtqHh8X9C9RHF5bQy
+Rovr/3LGQiKk2GIOp8gBV3lnfnwcmpYqvvkyzQg0FKXTr576RV1K1zGfzKgPmXTFWtQ7m1LHsbug
+5Tmx+T/Wi12dmxmdBWo9IaQ20JRkv7tWvD7XG9XF9Or2YsazZF7RoDKjd2+x3/K6cIYOcW3Y+/JV
+ND2r93aeN6MHn05fYYofIkoDSUeBSlaM5ED5TMABY9/gPVVp0svmJoDqmGoKJGPh5+TOfxRakBBz
+tmwe+N6ZbDfLBm===
+HR+cPtLbfZPxjnevTjip5NDGvdymjW5NUlk5pRlCoE/E4u+S0QXf/N94vNWqWdqwsBRhiLhzlxXN
+qp6PtHkw3P0K9EQjeMD/VRgOcuvB5X6ZDme8PA/24Os/qDGQ9jr4aAITbiIPmtSc495gFw4eGXFx
+7ZvboEtkvA1VYOJZ0T+OrUGq7ri0tguZiMRBz6WeWS8u8Zh4i1M7bjl75YIAse6Z0/Lop/2luD1K
+3VOhFM2DuAdyGoxW+oBNXDhE4EFv/3u9X7kL4KjlMwbwBLXkIjHx/z8srFrdtbmClfxODeczC8++
+huaY0O06wNLotmZyyW3NsTcv3QiT4sQqHRC23YNOpJ+GoKRGgnMOg6r3pJA9H2Xd62PxjeL1kBpo
+8XXEw1HTqVL6R7Y/VwuaTSt+hettif4deSGFO9nsx06yMTf+kEdFUeF2t2TPRT+4fq/hL9CjDkBT
+DNVDAKqiYpwwpHoX1sPmqVd1dmtdpN175HdAKQr2vJa5tYOWdoqLpkl6tHsyv33smxvA8n3k+39e
+gZQQSnNI45aQ238KAm2ctqGp3kY7BeA8rlLHgHEIyALaXXyeIawbyXYTx3WGS/ST/YG9XhjFmgrk
+6sESHYWcFzj4/X7YGpApqO2ZhNv/8PviE3iGTvZx6H4fgao6Dh5yhXgYYDgJwMbA/dlJLXy53XPn
+cJ7Kt+1NVrZIQ/uEu+dHz8G0Tcp1ZgHNdGRGj6t7WMh0IbofxTk7k9vo5pZ1kU6V9NWlWW2Nbew9
+s4B/QL/qtJ64JQotYPl4jP1A1y+GwDIJmkHf6MF9U/G6chtohUQh1loSQzg2MiWcx0nMB4SO2/4f
+Zwr+H6MKi934LkhhBbdySDkzsvlH4V06j/TxOS+tqwCEaA8Zt72R02Z0CGKSBhmC2O7tddXKtwAk
+YPONcpishYeznU6vuTupPm==

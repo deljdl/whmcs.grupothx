@@ -994,6 +994,8 @@ paths:
       responses:
         200:
           $ref: '#/components/responses/EmptyDataArray'
+        400:
+          $ref: '#/components/responses/BadRequest'
         401:
           $ref: '#/components/responses/Unauthenticated'
         422:
@@ -1014,6 +1016,7 @@ paths:
               required:
                 - email
                 - password
+                - agree_tos
               properties:
                 email:
                   type: string
@@ -1021,6 +1024,10 @@ paths:
                   example: 'john@example.com'
                 password:
                   type: string
+                agree_tos:
+                  type: boolean
+                  description: The admin accepts the MarketConnect Terms of Service and Privacy Policy. Must be true.
+                  example: true
       responses:
         200:
           $ref: '#/components/responses/EmptyDataArray'
@@ -1048,6 +1055,7 @@ paths:
                 - last_name
                 - email
                 - password
+                - agree_tos
               properties:
                 first_name:
                   type: string
@@ -1061,6 +1069,10 @@ paths:
                   example: 'john@example.com'
                 password:
                   type: string
+                agree_tos:
+                  type: boolean
+                  description: The admin accepts the MarketConnect Terms of Service and Privacy Policy. Must be true.
+                  example: true
       responses:
         200:
           $ref: '#/components/responses/EmptyDataArray'
