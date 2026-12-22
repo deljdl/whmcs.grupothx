@@ -68,6 +68,15 @@ add_hook('EmailPreSend', 1, function($vars) {
         $porcentagemDisponivel =  round((100 - $porcentagemUsada), 2);
 
 
+        // O percentual exibido é arredondado. Compare os valores originais em MB.
+        $cotaAtingida = $dados['diskusage'] >= $dados['disklimit'];
+        $espaco_em_disco_merge_fields['espaco_em_disco_status_assunto'] = $cotaAtingida
+            ? 'atingiu a cota de disco'
+            : 'está perto de atingir a cota de disco';
+        $espaco_em_disco_merge_fields['espaco_em_disco_mensagem'] = $cotaAtingida
+            ? 'Sua conta de hospedagem atingiu o limite de espaço em disco. Libere espaço ou solicite um upgrade para evitar problemas no site e nos e-mails.'
+            : 'Sua conta de hospedagem está perto de atingir o limite de espaço em disco. Recomendamos liberar espaço ou planejar um upgrade antes de atingir a cota.';
+
         $espaco_em_disco_merge_fields['espaco_em_disco_inicio'] = 'Não usado, serve apenas para separa na listagem e organizar';
         $espaco_em_disco_merge_fields['espaco_em_disco_porcentagem_usada'] = $porcentagemUsada;
         $espaco_em_disco_merge_fields['espaco_em_disco_porcentagem_disponivel'] = $porcentagemDisponivel;
@@ -88,6 +97,8 @@ add_hook('EmailPreSend', 1, function($vars) {
 add_hook('EmailTplMergeFields', 1, function($vars) {
    $espaco_em_disco_merge_fields = array();
    $espaco_em_disco_merge_fields['espaco_em_disco_inicio'] = 'ESPAÇO EM DISCO 👇';
+   $espaco_em_disco_merge_fields['espaco_em_disco_status_assunto'] = 'Situação da cota para o assunto';
+   $espaco_em_disco_merge_fields['espaco_em_disco_mensagem'] = 'Mensagem conforme situação da cota';
    $espaco_em_disco_merge_fields['espaco_em_disco_porcentagem_usada'] = 'Quota % Usada';
    $espaco_em_disco_merge_fields['espaco_em_disco_porcentagem_disponivel'] = 'Quota % Disponível';
    $espaco_em_disco_merge_fields['espaco_em_disco_total'] = 'Quota Total';
