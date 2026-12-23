@@ -93,6 +93,39 @@ function catalogo_servicos_preco($value)
     return number_format((float) str_replace(',', '.', $value), 2, '.', '');
 }
 
+function catalogo_servicos_orientacao()
+{
+    if (Capsule::schema()->hasTable('mod_thx_catalogo_config')) {
+        $texto = Capsule::table('mod_thx_catalogo_config')->where('id', 1)->value('orientacao_comercial');
+        if ($texto !== null) {
+            return $texto;
+        }
+    }
+
+    return "Este catálogo é a fonte oficial dos serviços padronizados e preços vigentes do Grupo THX. Consulte os dados antes de elaborar propostas.\n"
+        . "Use os valores por unidade e periodicidade, incluindo implantação e opções configuráveis. Use somente opções do período selecionado.\n"
+        . "O catálogo contém apenas serviços com alguma cobrança positiva. Um preço-base zero não significa que o serviço é gratuito quando existem opções pagas ou implantação. Valores nulos não foram informados.\n"
+        . "Não presuma preços, descontos, impostos, capacidade, funcionalidades ou condições não informadas. Serviços personalizados e condições especiais devem ser confirmados com o Grupo THX.\n"
+        . "Não inclua custos internos, margens nem informações confidenciais nas propostas.";
+}
+
+function catalogo_servicos_salvar_orientacao($texto)
+{
+    if (!Capsule::schema()->hasTable('mod_thx_catalogo_config')) {
+        Capsule::schema()->create('mod_thx_catalogo_config', function ($table) {
+            $table->increments('id');
+            $table->longText('orientacao_comercial');
+        });
+    }
+
+    $config = Capsule::table('mod_thx_catalogo_config');
+    if (Capsule::table('mod_thx_catalogo_config')->where('id', 1)->exists()) {
+        $config->where('id', 1)->update(array('orientacao_comercial' => $texto));
+    } else {
+        $config->insert(array('id' => 1, 'orientacao_comercial' => $texto));
+    }
+}
+
 function catalogo_servicos_output($vars)
 {
     if (empty($_SESSION['adminid'])) {
@@ -114,8 +147,14 @@ function catalogo_servicos_output($vars)
             if (!isset($_POST['csrf']) || !is_string($_POST['csrf']) || !hash_equals($token, $_POST['csrf'])) {
                 throw new InvalidArgumentException('Sessão inválida. Recarregue a página.');
             }
-            $id = (int) $_POST['id'];
-            if ($_POST['acao'] === 'excluir') {
+            $id = isset($_POST['id']) ? (int) $_POST['id'] : 0;
+            if ($_POST['acao'] === 'salvar_orientacao') {
+                if (!isset($_POST['orientacao_comercial']) || !is_string($_POST['orientacao_comercial'])) {
+                    throw new InvalidArgumentException('Informe as orientações comerciais.');
+                }
+                catalogo_servicos_salvar_orientacao(trim($_POST['orientacao_comercial']));
+                $message = 'Orientações comerciais salvas.';
+            } elseif ($_POST['acao'] === 'excluir') {
                 Capsule::table($table)->where('id', $id)->delete();
                 $message = 'Serviço excluído.';
             } elseif ($_POST['acao'] === 'salvar') {
@@ -166,6 +205,14 @@ function catalogo_servicos_output($vars)
     echo '<p><strong>URL pública:</strong> <a href="' . catalogo_servicos_e($feed) . '" target="_blank" rel="noopener noreferrer">' .
         catalogo_servicos_e($feed) . '</a> — ' . (!empty($vars['publicar']) ? 'Publicação habilitada' : 'Publicação desabilitada nas configurações do módulo') . '</p>';
     echo '<p>Os produtos públicos do WHMCS são consultados automaticamente. Cadastre abaixo apenas serviços complementares. Todos os campos dos serviços ativos são públicos; não informe custos internos nem dados de clientes.</p>';
+    echo '<h3>Manual / instruções para IA e bots</h3>';
+    echo '<p>Este texto será retornado no JSON público. Não inclua custos internos, senhas ou dados confidenciais.</p>';
+    echo '<form method="post" action="' . catalogo_servicos_e($url) . '">';
+    echo '<input type="hidden" name="csrf" value="' . catalogo_servicos_e($token) . '">';
+    echo '<input type="hidden" name="acao" value="salvar_orientacao">';
+    echo '<div class="form-group"><textarea class="form-control" name="orientacao_comercial" rows="9">' .
+        catalogo_servicos_e(catalogo_servicos_orientacao()) . '</textarea></div>';
+    echo '<button class="btn btn-primary" type="submit">Salvar instruções</button></form><hr>';
     echo '<h3>' . ($item['id'] ? 'Editar serviço manual' : 'Adicionar serviço manual') . '</h3>';
     echo '<form method="post" action="' . catalogo_servicos_e($url) . '">';
     echo '<input type="hidden" name="csrf" value="' . catalogo_servicos_e($token) . '">';
@@ -234,6 +281,29 @@ function catalogo_servicos_precos_whmcs($pricing, $paytype)
     return $result;
 }
 
+function catalogo_servicos_cobranca_positiva($preco)
+{
+    return (isset($preco['valor']) && $preco['valor'] > 0)
+        || (isset($preco['implantacao']) && $preco['implantacao'] > 0);
+}
+
+function catalogo_servicos_periodos_pagos($precos, $configuracoes = array())
+{
+    $opcoesPagas = array();
+    foreach ($configuracoes as $configuracao) {
+        foreach ($configuracao['opcoes'] as $opcao) {
+            foreach ($opcao['precos_adicionais'] as $preco) {
+                if (catalogo_servicos_cobranca_positiva($preco)) {
+                    $opcoesPagas[$preco['periodicidade']] = true;
+                }
+            }
+        }
+    }
+    return array_values(array_filter($precos, function ($preco) use ($opcoesPagas) {
+        return catalogo_servicos_cobranca_positiva($preco) || isset($opcoesPagas[$preco['periodicidade']]);
+    }));
+}
+
 function catalogo_servicos_dados()
 {
     $query = Capsule::table('tblproducts as p')->join('tblproductgroups as g', 'p.gid', '=', 'g.id')
@@ -289,6 +359,20 @@ function catalogo_servicos_dados()
                 }
                 $configuracoes[] = $entry;
             }
+            $precos = catalogo_servicos_periodos_pagos($precos, $configuracoes);
+            if (!$precos) {
+                continue;
+            }
+            $periodosValidos = array_column($precos, 'periodicidade');
+            foreach ($configuracoes as &$configuracao) {
+                foreach ($configuracao['opcoes'] as &$opcao) {
+                    $opcao['precos_adicionais'] = array_values(array_filter($opcao['precos_adicionais'], function ($preco) use ($periodosValidos) {
+                        return in_array($preco['periodicidade'], $periodosValidos, true);
+                    }));
+                }
+                unset($opcao);
+            }
+            unset($configuracao);
             $servicos[] = array(
                 'id' => 'whmcs-' . $product['pid'], 'origem' => 'whmcs',
                 'nome' => catalogo_servicos_texto($product['name']),
@@ -301,6 +385,9 @@ function catalogo_servicos_dados()
         }
     }
     foreach (Capsule::table('mod_thx_catalogo_servicos')->where('ativo', 1)->orderBy('nome')->get() as $row) {
+        if ($row->valor <= 0 && $row->implantacao <= 0) {
+            continue;
+        }
         $servicos[] = array(
             'id' => 'manual-' . $row->id, 'origem' => 'manual',
             'nome' => $row->nome, 'categoria' => $row->categoria, 'descricao' => $row->descricao,
@@ -313,7 +400,7 @@ function catalogo_servicos_dados()
     return array(
         'versao' => 1, 'empresa' => 'Grupo THX', 'moeda' => 'BRL',
         'consultado_em' => gmdate('c'),
-        'orientacao_comercial' => 'Valor nulo ou lista de preços vazia significa não informado (consultar). Zero significa gratuito. Preços são por unidade e período indicados. Opções configuráveis podem acrescentar valores ao plano; use somente o período selecionado no preço do plano. Não presuma descontos, impostos, capacidade ou condições não informadas.',
+        'orientacao_comercial' => catalogo_servicos_orientacao(),
         'servicos' => $servicos,
     );
 }
