@@ -441,44 +441,20 @@ function sendMessageWhatsAvisoExcluirSite($vars)
 
 function sendMessageWhatsEspacoEmDiscoAviso($vars)
 {
+    $dados = getDadosHospedagemById($vars['relid']);
+    $aviso = dadosAvisoEspacoDiscoThx($dados);
+    if (!$aviso) {
+        return;
+    }
 
-	//echo('<pre>'.print_r($vars, 1).'</pre><hr />');
-	$dados = getDadosHospedagemById($vars['relid']);
-	//echo('<pre>'.print_r($dados, 1).'</pre><hr />');
-	//$buceta = implode('!', $vars);
-	$whatsNumber = $vars['mergefields']['client_custom_fields'][1];
-	$vars['mergefields']['client_first_name'] = trim($vars['mergefields']['client_first_name']);
-	$vars['mergefields']['service_product_name'] = trim($vars['mergefields']['service_product_name']);
-	$espacoTotal = $dados['disklimit'] / 1000;
-	$espacoUtilizado = round(($dados['diskusage'] / 1000) , 2);
-	$espacoDisponivel = round((($dados['disklimit'] - $dados['diskusage']) / 1000), 2);
+    $whatsNumber = $vars['mergefields']['client_custom_fields'][1];
+    $nome = trim($vars['mergefields']['client_first_name']);
 
+    $mensagemWhats = mensagemWhatsEspacoEmDiscoThx($nome, $aviso);
 
-	$porcentagemUsada =  round(($dados['diskusage']*100/$dados['disklimit']), 2);
-	$porcentagemDisponivel =  100 - $porcentagemUsada;
-
-
-	$mensagemWhats ="
-	Olá *{$vars['mergefields']['client_first_name']}*! 👋
-
-	Este é um aviso que sua hospedagem está ficando sem espaço em disco.
-
-	_Dados de seu plano de hospedagem atual:_
-	*Domínio:* {$vars['mergefields']['service_domain']}
-	*Plano:* {$dados['name']}
-	*Espaço total em disco:* {$espacoTotal} GB
-	*Espaço já utilizado:*  {$espacoUtilizado} GB  ({$porcentagemUsada}%)
-	*Espaço disponível:*  {$espacoDisponivel} GB  ({$porcentagemDisponivel}%)";
-
-
-
-
-	$mensagemWhats = clearMsgToWhatsAppSend($mensagemWhats);
-
-
-
-	$whatsEnvio = enviaWhatsApp($whatsNumber , $mensagemWhats);
-	logModuleCall('/includes/hooks/whatsapp.php', __FUNCTION__ , $vars, '', $whatsEnvio);
+    $imagem = 'https://l.grupothx.com.br/uploads/ae9782a8ea960d24c9fe69c9bab29053.png';
+    $whatsEnvio = enviaWhatsApp($whatsNumber, $mensagemWhats, $imagem);
+    logModuleCall('/includes/hooks/whatsapp.php', __FUNCTION__, ['serviceid' => $vars['relid']], '', $whatsEnvio);
 }
 
 
