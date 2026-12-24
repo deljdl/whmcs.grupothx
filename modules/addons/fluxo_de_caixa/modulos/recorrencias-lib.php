@@ -1,0 +1,366 @@
+<?php
+if (!defined('WHMCS')) {
+    http_response_code(403);
+    exit;
+}
+
+function thxFluxoPadroesRecorrentes()
+{
+    return [
+        ['VPS Standard - grupothx.com.br', '204.89', 1, 0],
+        ['Servidor Dedicado Black - tihospedagem.com', '707.79', 21, 0],
+        ['VPS Platinum - lojagavioes.com.br', '316.24', 3, 0],
+        ['Servidor EVEO - server2.thxhost.com', '1069.00', 13, 0],
+        ['Servidor VPS KingHost - vps1.thxhost.com', '47.90', 25, 0],
+        ['Licença cPanel', '375.00', 17, 0],
+        ['API WhatsApp', '100.00', 28, 0],
+        ['NitroNews SBI', '119.00', 15, 0],
+        ['Google Workspace ricoolog.com', '274.50', 1, 0],
+        ['Contador', '325.50', 15, 0],
+        ['Das', '300.00', 20, 0],
+        ['GPS', '220.00', 20, 0],
+        ['Pensão Alimentícia Thayná', '405.25', 1, 0],
+        ['Pensão Alimentícia Alice', '405.25', 1, 0],
+        ['Convênio Hapvida Notredame', '387.32', 20, 0],
+        ['Condomínio Apartamento', '500.00', 10, 0],
+        ['Gás Apartamento', '60.00', 15, 0],
+        ['Luz Apartamento', '200.00', 8, 0],
+        ['IPTU do Apartamento', '77.00', 10, 0],
+        ['Claro - Telefone Fixo e Internet', '130.90', 20, 0],
+        ['Internet - RedFox', '99.99', 10, 0],
+        ['Cartão Efí', '100.00', 23, 0],
+        ['Cartão Mercado Pago', '300.00', 6, 0],
+        ['Investimentos - Meta R$ 1500.00', '0.00', 1, 1],
+        ['Claro - Telefone Móvel', '50.38', 15, 0],
+    ];
+}
+
+function thxFluxoPdo()
+{
+    return \WHMCS\Database\Capsule::connection()->getPdo();
+}
+
+function thxFluxoH($valor)
+{
+    return htmlspecialchars((string) $valor, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+}
+
+function thxFluxoNomeChave($nome)
+{
+    return mb_strtolower(trim((string) $nome), 'UTF-8');
+}
+
+function thxFluxoReal($valor)
+{
+    return 'R$ ' . number_format((float) $valor, 2, ',', '.');
+}
+
+function thxFluxoToken()
+{
+    if (empty($_SESSION['thx_fluxo_recorrencia_token'])) {
+        $_SESSION['thx_fluxo_recorrencia_token'] = bin2hex(random_bytes(32));
+    }
+    return $_SESSION['thx_fluxo_recorrencia_token'];
+}
+
+function thxFluxoVerificaToken()
+{
+    if (empty($_SESSION['adminid']) || !is_string($_POST['csrf_recorrencia'] ?? null)
+        || !hash_equals(thxFluxoToken(), $_POST['csrf_recorrencia'])) {
+        throw new RuntimeException('Sessão inválida. Recarregue a página.');
+    }
+}
+
+function thxFluxoBloqueio($db, $funcao)
+{
+    // O mesmo bloqueio protege cadastro, inicialização e geração de qualquer mês.
+    $chave = 'thx_fluxo_' . substr(hash('sha256', (string) $db->query('SELECT DATABASE()')->fetchColumn()), 0, 40);
+    $stmt = $db->prepare('SELECT GET_LOCK(?, 10)');
+    $stmt->execute([$chave]);
+    if ((int) $stmt->fetchColumn() !== 1) {
+        throw new RuntimeException('Outro processamento está em andamento. Tente novamente.');
+    }
+    try {
+        return $funcao();
+    } finally {
+        $stmt = $db->prepare('SELECT RELEASE_LOCK(?)');
+        $stmt->execute([$chave]);
+    }
+}
+
+function thxFluxoTabelasRecorrencias($db)
+{
+    $stmt = $db->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('thx_fluxo_recorrencias', 'thx_fluxo_recorrencia_geracoes')");
+    return (int) $stmt->fetchColumn();
+}
+
+function thxFluxoRecorrenciasProntas($db)
+{
+    if (thxFluxoTabelasRecorrencias($db) !== 2) {
+        return false;
+    }
+    return (int) $db->query('SELECT COUNT(*) FROM thx_fluxo_recorrencias')->fetchColumn() > 0;
+}
+
+function thxFluxoInicializarRecorrencias($db)
+{
+    return thxFluxoBloqueio($db, function () use ($db) {
+        if (thxFluxoRecorrenciasProntas($db)) {
+            return false;
+        }
+        // Somente tabelas novas. Nunca ALTER, UPDATE ou DELETE na tabela dividas.
+        $db->exec("CREATE TABLE IF NOT EXISTS thx_fluxo_recorrencias (
+            id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+            nome VARCHAR(255) NOT NULL,
+            valor DECIMAL(14,2) NOT NULL,
+            dia TINYINT UNSIGNED NOT NULL,
+            ativa TINYINT(1) NOT NULL DEFAULT 1,
+            paga_inicial TINYINT(1) NOT NULL DEFAULT 0,
+            nomes_historicos TEXT NOT NULL
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+        $db->exec("CREATE TABLE IF NOT EXISTS thx_fluxo_recorrencia_geracoes (
+            ano SMALLINT UNSIGNED NOT NULL,
+            mes TINYINT UNSIGNED NOT NULL,
+            recorrencia_id INT UNSIGNED NOT NULL,
+            divida_id BIGINT UNSIGNED NULL,
+            PRIMARY KEY (ano, mes, recorrencia_id),
+            UNIQUE KEY divida_id (divida_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+        $db->beginTransaction();
+        try {
+            $stmt = $db->prepare('INSERT INTO thx_fluxo_recorrencias (nome, valor, dia, ativa, paga_inicial, nomes_historicos) VALUES (?, ?, ?, 1, ?, ?)');
+            foreach (thxFluxoPadroesRecorrentes() as $padrao) {
+                $stmt->execute([$padrao[0], $padrao[1], $padrao[2], $padrao[3], '[]']);
+            }
+            $db->commit();
+        } catch (Throwable $e) {
+            if ($db->inTransaction()) {
+                $db->rollBack();
+            }
+            throw $e;
+        }
+        return true;
+    });
+}
+
+function thxFluxoRecorrencias($db)
+{
+    return $db->query('SELECT * FROM thx_fluxo_recorrencias ORDER BY ativa DESC, nome, id')->fetchAll(PDO::FETCH_ASSOC);
+}
+
+function thxFluxoAliases($rec)
+{
+    $nomes = json_decode($rec['nomes_historicos'], true);
+    if (!is_array($nomes)) {
+        throw new RuntimeException('Não foi possível ler os nomes históricos.');
+    }
+    return array_values(array_unique(array_merge([$rec['nome']], $nomes)));
+}
+
+function thxFluxoHistoricoNomes($db)
+{
+    // Converte a descrição para UTF-8 antes da comparação binária, inclusive em tabelas legadas latin1.
+    $nomes = $db->query("SELECT DISTINCT CONVERT(divida_descricao USING utf8mb4) COLLATE utf8mb4_bin AS nome FROM dividas WHERE divida_descricao IS NOT NULL AND divida_descricao <> '' ORDER BY nome")->fetchAll(PDO::FETCH_COLUMN);
+    return array_map('strval', $nomes);
+}
+
+function thxFluxoSalvarRecorrencia($db, $post)
+{
+    if (!is_array($post) || !is_string($post['nome'] ?? null) || !is_string($post['valor'] ?? null)
+        || !is_string($post['dia'] ?? null) || !is_string($post['id'] ?? null)) {
+        throw new RuntimeException('Preencha os campos corretamente.');
+    }
+    $nome = trim($post['nome']);
+    $valor = str_replace(',', '.', trim($post['valor']));
+    $dia = filter_var($post['dia'], FILTER_VALIDATE_INT);
+    $id = filter_var($post['id'], FILTER_VALIDATE_INT);
+    if ($nome === '' || !mb_check_encoding($nome, 'UTF-8') || mb_strlen($nome, 'UTF-8') > 255
+        || !preg_match('/^\d{1,12}(?:\.\d{1,2})?$/D', $valor)
+        || $dia === false || $dia < 1 || $dia > 31 || $id === false || $id < 0) {
+        throw new RuntimeException('Informe nome, valor positivo ou zero e dia entre 1 e 31.');
+    }
+    $nomes = $post['nomes_historicos'] ?? [];
+    if (!is_array($nomes) || count($nomes) > 1000) {
+        throw new RuntimeException('Lista de nomes históricos inválida.');
+    }
+    foreach ($nomes as $n) {
+        if (!is_string($n) || !mb_check_encoding($n, 'UTF-8') || mb_strlen($n, 'UTF-8') > 255) {
+            throw new RuntimeException('Nome histórico inválido.');
+        }
+    }
+    return thxFluxoBloqueio($db, function () use ($db, $post, $id, $nome, $valor, $dia, $nomes) {
+        $registros = thxFluxoRecorrencias($db);
+        $atual = null;
+        foreach ($registros as $rec) {
+            if ((int) $rec['id'] === $id) {
+                $atual = $rec;
+                break;
+            }
+        }
+        if ($id && !$atual) {
+            throw new RuntimeException('Despesa não encontrada.');
+        }
+        // Somente nomes existentes ou já vinculados; nunca agrupamento automático por substring.
+        $permitidos = array_fill_keys(array_map('thxFluxoNomeChave', thxFluxoHistoricoNomes($db)), true);
+        if ($atual) {
+            foreach (thxFluxoAliases($atual) as $n) {
+                $permitidos[thxFluxoNomeChave($n)] = true;
+            }
+            if (thxFluxoNomeChave($nome) !== thxFluxoNomeChave($atual['nome'])) {
+                $nomes[] = $atual['nome']; // Uma troca de nome não quebra o histórico.
+            }
+        }
+        $selecionados = [];
+        foreach ($nomes as $n) {
+            $key = thxFluxoNomeChave($n);
+            if (!isset($permitidos[$key])) {
+                throw new RuntimeException('Nome histórico não encontrado.');
+            }
+            if ($key !== thxFluxoNomeChave($nome)) {
+                $selecionados[$key] = $n;
+            }
+        }
+        $chaves = $selecionados;
+        $chaves[thxFluxoNomeChave($nome)] = $nome;
+        foreach ($registros as $rec) {
+            if ((int) $rec['id'] === $id) {
+                continue;
+            }
+            foreach (thxFluxoAliases($rec) as $alias) {
+                if (array_key_exists(thxFluxoNomeChave($alias), $chaves)) {
+                    throw new RuntimeException('Um nome selecionado já pertence à despesa: ' . $rec['nome']);
+                }
+            }
+        }
+        $dados = [$nome, $valor, $dia, isset($post['ativa']) ? 1 : 0, isset($post['paga_inicial']) ? 1 : 0,
+            json_encode(array_values($selecionados), JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)];
+        if ($id) {
+            $dados[] = $id;
+            $stmt = $db->prepare('UPDATE thx_fluxo_recorrencias SET nome=?, valor=?, dia=?, ativa=?, paga_inicial=?, nomes_historicos=? WHERE id=?');
+        } else {
+            $stmt = $db->prepare('INSERT INTO thx_fluxo_recorrencias (nome, valor, dia, ativa, paga_inicial, nomes_historicos) VALUES (?, ?, ?, ?, ?, ?)');
+        }
+        $stmt->execute($dados);
+        return $id ?: (int) $db->lastInsertId();
+    });
+}
+
+function thxFluxoPeriodo($ano, $mes)
+{
+    $ano = filter_var($ano, FILTER_VALIDATE_INT);
+    // FILTER_VALIDATE_INT rejeita meses com zero à esquerda.
+    $mes = is_scalar($mes) && preg_match('/^\d{1,2}$/D', (string) $mes) ? (int) $mes : 0;
+    if (!$ano || $ano < 2012 || $ano > 2100 || $mes < 1 || $mes > 12) {
+        throw new RuntimeException('Período inválido.');
+    }
+    return [$ano, $mes, sprintf('%04d-%02d', $ano, $mes)];
+}
+
+function thxFluxoVencimento($ano, $mes, $dia)
+{
+    list($ano, $mes, $periodo) = thxFluxoPeriodo($ano, $mes);
+    $inicio = new DateTimeImmutable($periodo . '-01');
+    return sprintf('%s-%02d', $periodo, min(max(1, (int) $dia), (int) $inicio->format('t')));
+}
+
+function thxFluxoGerarMes($db, $ano, $mes)
+{
+    list($ano, $mes, $periodo) = thxFluxoPeriodo($ano, $mes);
+    // Visitar um período antigo vazio não inventa registros históricos.
+    if ($periodo < date('Y-m')) {
+        return 0;
+    }
+    return thxFluxoBloqueio($db, function () use ($db, $ano, $mes) {
+        $existentes = $db->prepare('SELECT COUNT(*) FROM dividas WHERE divida_ano=? AND divida_mes=?');
+        $existentes->execute([$ano, $mes]);
+        if ((int) $existentes->fetchColumn() > 0) {
+            return 0;
+        }
+        $prontas = thxFluxoRecorrenciasProntas($db);
+        if (!$prontas && thxFluxoTabelasRecorrencias($db) > 0) {
+            throw new RuntimeException('Conclua a inicialização na aba Despesas recorrentes.');
+        }
+        if (!$prontas) {
+            // Antes da inicialização explícita, os mesmos modelos legados continuam disponíveis.
+            $params = [];
+            $padroes = thxFluxoPadroesRecorrentes();
+            foreach ($padroes as $p) {
+                array_push($params, $p[0], $p[1], $p[3], thxFluxoVencimento($ano, $mes, $p[2]), $ano, $mes);
+            }
+            $stmt = $db->prepare('INSERT INTO dividas (divida_descricao, divida_valor, divida_paga, divida_vencimento, divida_ano, divida_mes) VALUES ' .
+                implode(',', array_fill(0, count($padroes), '(?,?,?,?,?,?)')));
+            $stmt->execute($params);
+            return count($padroes);
+        }
+        $gerado = $db->prepare('SELECT COUNT(*) FROM thx_fluxo_recorrencia_geracoes WHERE ano=? AND mes=?');
+        $gerado->execute([$ano, $mes]);
+        if ((int) $gerado->fetchColumn() > 0) {
+            return 0;
+        }
+        $regs = array_values(array_filter(thxFluxoRecorrencias($db), function ($rec) {
+            return (int) $rec['ativa'] === 1;
+        }));
+        $db->beginTransaction();
+        try {
+            // Insere tudo de uma vez, inclusive em instalações legadas com dividas não transacional.
+            if ($regs) {
+                $params = [];
+                foreach ($regs as $r) {
+                    array_push($params, $r['nome'], $r['valor'], $r['paga_inicial'], thxFluxoVencimento($ano, $mes, $r['dia']), $ano, $mes);
+                }
+                $insert = $db->prepare('INSERT INTO dividas (divida_descricao, divida_valor, divida_paga, divida_vencimento, divida_ano, divida_mes) VALUES ' .
+                    implode(',', array_fill(0, count($regs), '(?,?,?,?,?,?)')));
+                $insert->execute($params);
+                $select = $db->prepare('SELECT divida_id, divida_descricao FROM dividas WHERE divida_ano=? AND divida_mes=?');
+                $select->execute([$ano, $mes]);
+                $map = [];
+                foreach ($select->fetchAll(PDO::FETCH_ASSOC) as $linha) {
+                    $chave = thxFluxoNomeChave($linha['divida_descricao']);
+                    if (isset($map[$chave])) {
+                        throw new RuntimeException('Há lançamentos simultâneos no mês. Confira o Caixa.');
+                    }
+                    $map[$chave] = $linha['divida_id'];
+                }
+                $link = $db->prepare('INSERT INTO thx_fluxo_recorrencia_geracoes (ano, mes, recorrencia_id, divida_id) VALUES (?,?,?,?)');
+                foreach ($regs as $r) {
+                    $chave = thxFluxoNomeChave($r['nome']);
+                    if (!isset($map[$chave])) {
+                        throw new RuntimeException('Não foi possível confirmar um lançamento. Confira o Caixa.');
+                    }
+                    $link->execute([$ano, $mes, $r['id'], $map[$chave]]);
+                }
+            }
+            // Marcador inclusive quando não há despesas ativas, impedindo replicação após exclusões.
+            $stmt = $db->prepare('INSERT INTO thx_fluxo_recorrencia_geracoes (ano, mes, recorrencia_id, divida_id) VALUES (?, ?, 0, NULL)');
+            $stmt->execute([$ano, $mes]);
+            $db->commit();
+        } catch (Throwable $e) {
+            if ($db->inTransaction()) {
+                $db->rollBack();
+            }
+            throw $e;
+        }
+        return count($regs);
+    });
+}
+
+function thxFluxoSerieHistorica($linhas)
+{
+    $meses = [];
+    foreach ($linhas as $linha) {
+        $ano = (int) $linha['divida_ano'];
+        $mes = (int) $linha['divida_mes'];
+        if ($ano < 1900 || $ano > 2100 || $mes < 1 || $mes > 12) {
+            continue;
+        }
+        $periodo = sprintf('%04d-%02d', $ano, $mes);
+        if (!isset($meses[$periodo])) {
+            $meses[$periodo] = ['valor' => 0, 'quantidade' => 0];
+        }
+        // Inteiros em centavos para a soma e diferenças.
+        $meses[$periodo]['valor'] += (int) round((float) $linha['divida_valor'] * 100);
+        $meses[$periodo]['quantidade']++;
+    }
+    ksort($meses);
+    return $meses;
+}

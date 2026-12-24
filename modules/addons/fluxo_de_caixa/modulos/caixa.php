@@ -147,51 +147,12 @@
 		$dividas = mysql_query("SELECT * FROM dividas WHERE divida_ano={$_SESSION['Xano']} AND divida_mes={$_SESSION['Xmes']} ORDER BY divida_paga,divida_vencimento");
         if(! mysql_num_rows($dividas))
         {
-			$sql= "
-			INSERT INTO dividas (divida_descricao, divida_valor, divida_paga, divida_vencimento, divida_ano, divida_mes) VALUES
-			('VPS Standard - grupothx.com.br', '204.89', 0, '{$_SESSION['Xano']}-{$_SESSION['Xmes']}-01', {$_SESSION['Xano']}, {$_SESSION['Xmes']}),
-			('Servidor Dedicado Black - tihospedagem.com', '707.79', 0, '{$_SESSION['Xano']}-{$_SESSION['Xmes']}-21', {$_SESSION['Xano']}, {$_SESSION['Xmes']}),
-			('VPS Platinum - lojagavioes.com.br', '316.24', 0, '{$_SESSION['Xano']}-{$_SESSION['Xmes']}-03', {$_SESSION['Xano']}, {$_SESSION['Xmes']}),
-			('Servidor EVEO - server2.thxhost.com', '1069.00', 0, '{$_SESSION['Xano']}-{$_SESSION['Xmes']}-13', {$_SESSION['Xano']}, {$_SESSION['Xmes']}),
-			('Servidor VPS KingHost - vps1.thxhost.com', '47.90', 0, '{$_SESSION['Xano']}-{$_SESSION['Xmes']}-25', {$_SESSION['Xano']}, {$_SESSION['Xmes']}),
-			
-
-			('Licença cPanel', '375.00', 0, '{$_SESSION['Xano']}-{$_SESSION['Xmes']}-17', {$_SESSION['Xano']}, {$_SESSION['Xmes']}),
-			('API WhatsApp', '100.00', 0, '{$_SESSION['Xano']}-{$_SESSION['Xmes']}-28', {$_SESSION['Xano']}, {$_SESSION['Xmes']}),
-			('NitroNews SBI', '119.00', 0, '{$_SESSION['Xano']}-{$_SESSION['Xmes']}-15', {$_SESSION['Xano']}, {$_SESSION['Xmes']}),
-
-
-			('Google Workspace ricoolog.com', '274.50', 0, '{$_SESSION['Xano']}-{$_SESSION['Xmes']}-01', {$_SESSION['Xano']}, {$_SESSION['Xmes']}),
-
-
-			('Contador', '325.50', 0, '{$_SESSION['Xano']}-{$_SESSION['Xmes']}-15', {$_SESSION['Xano']}, {$_SESSION['Xmes']}),
-			('Das', '300.00', 0, '{$_SESSION['Xano']}-{$_SESSION['Xmes']}-20', {$_SESSION['Xano']}, {$_SESSION['Xmes']}),
-			('GPS', '220.00', 0, '{$_SESSION['Xano']}-{$_SESSION['Xmes']}-20', {$_SESSION['Xano']}, {$_SESSION['Xmes']}),
-	
-
-			('Pensão Alimentícia Thayná', '405.25', 0, '{$_SESSION['Xano']}-{$_SESSION['Xmes']}-01', {$_SESSION['Xano']}, {$_SESSION['Xmes']}),
-			('Pensão Alimentícia Alice', '405.25', 0, '{$_SESSION['Xano']}-{$_SESSION['Xmes']}-01', {$_SESSION['Xano']}, {$_SESSION['Xmes']}),
-			('Convênio Hapvida Notredame', '387.32', 0, '{$_SESSION['Xano']}-{$_SESSION['Xmes']}-20', {$_SESSION['Xano']}, {$_SESSION['Xmes']}),
-
-			('Condomínio Apartamento', '500.00', 0, '{$_SESSION['Xano']}-{$_SESSION['Xmes']}-10', {$_SESSION['Xano']}, {$_SESSION['Xmes']}),
-			('Gás Apartamento', '60.00', 0, '{$_SESSION['Xano']}-{$_SESSION['Xmes']}-15', {$_SESSION['Xano']}, {$_SESSION['Xmes']}),
-			('Luz Apartamento', '200.00', 0, '{$_SESSION['Xano']}-{$_SESSION['Xmes']}-8', {$_SESSION['Xano']}, {$_SESSION['Xmes']}),
-			('IPTU do Apartamento', '77.00', 0, '{$_SESSION['Xano']}-{$_SESSION['Xmes']}-10', {$_SESSION['Xano']}, {$_SESSION['Xmes']}),
-			('Claro - Telefone Fixo e Internet', '130.90', 0, '{$_SESSION['Xano']}-{$_SESSION['Xmes']}-20', {$_SESSION['Xano']}, {$_SESSION['Xmes']}),
-			('Internet - RedFox', '99.99', 0, '{$_SESSION['Xano']}-{$_SESSION['Xmes']}-10', {$_SESSION['Xano']}, {$_SESSION['Xmes']}),
-
-			('Cartão Efí', '100.00', 0, '{$_SESSION['Xano']}-{$_SESSION['Xmes']}-23', {$_SESSION['Xano']}, {$_SESSION['Xmes']}),
-
-			('Cartão Mercado Pago', '300.00', 0, '{$_SESSION['Xano']}-{$_SESSION['Xmes']}-6', {$_SESSION['Xano']}, {$_SESSION['Xmes']}),
-
-
-			('Investimentos - Meta R$ 1500.00', '0.00', 1, '{$_SESSION['Xano']}-{$_SESSION['Xmes']}-01', {$_SESSION['Xano']}, {$_SESSION['Xmes']}),
-			('Claro - Telefone Móvel', '50.38', 0, '{$_SESSION['Xano']}-{$_SESSION['Xmes']}-15', {$_SESSION['Xano']}, {$_SESSION['Xmes']})
-			";
-            if(! mysql_query($sql))
-            {
-                die('Erro ao criar dívidas do mês<br />'.mysql_error());
-            }
+			require_once __DIR__ . '/recorrencias-lib.php';
+			try {
+				thxFluxoGerarMes(thxFluxoPdo(), $_SESSION['Xano'], $_SESSION['Xmes']);
+			} catch (Throwable $e) {
+				echo '<div class="alert alert-danger">Não foi possível confirmar a geração das despesas recorrentes. Confira a aba Despesas recorrentes e os lançamentos deste mês antes de repetir.</div>';
+			}
 
             $dividas = mysql_query("SELECT * FROM dividas WHERE divida_ano={$_SESSION['Xano']} AND divida_mes={$_SESSION['Xmes']}  ORDER BY divida_paga,divida_vencimento");
         }

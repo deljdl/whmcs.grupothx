@@ -88,8 +88,12 @@ function fluxo_de_caixa_output($vars)
                  Receita Mensal Estimada Detalhada
               </a>
 
+              <a href="'.$path.'despesas-recorrentes" class="btn btn-default" type="button">
+                 Despesas recorrentes
+              </a>
+
               <a href="'.$path.'evolucao-dividas" class="btn btn-default" type="button">
-                 Evolucao Dívidas
+                 Evolução de Dívidas
               </a>
 
               
