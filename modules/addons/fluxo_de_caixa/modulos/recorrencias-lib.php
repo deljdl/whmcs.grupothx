@@ -116,6 +116,7 @@ function thxFluxoInicializarRecorrencias($db)
             dia TINYINT UNSIGNED NOT NULL,
             ativa TINYINT(1) NOT NULL DEFAULT 1,
             paga_inicial TINYINT(1) NOT NULL DEFAULT 0,
+            usar_ultimo_pago TINYINT(1) NOT NULL DEFAULT 1,
             nomes_historicos TEXT NOT NULL
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
         $db->exec("CREATE TABLE IF NOT EXISTS thx_fluxo_recorrencia_geracoes (
@@ -126,11 +127,12 @@ function thxFluxoInicializarRecorrencias($db)
             PRIMARY KEY (ano, mes, recorrencia_id),
             UNIQUE KEY divida_id (divida_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+        thxFluxoGarantirModoValor($db);
         $db->beginTransaction();
         try {
-            $stmt = $db->prepare('INSERT INTO thx_fluxo_recorrencias (nome, valor, dia, ativa, paga_inicial, nomes_historicos) VALUES (?, ?, ?, 1, ?, ?)');
+            $stmt = $db->prepare('INSERT INTO thx_fluxo_recorrencias (nome, valor, dia, ativa, paga_inicial, usar_ultimo_pago, nomes_historicos) VALUES (?, ?, ?, 1, ?, ?, ?)');
             foreach (thxFluxoPadroesRecorrentes() as $padrao) {
-                $stmt->execute([$padrao[0], $padrao[1], $padrao[2], $padrao[3], '[]']);
+                $stmt->execute([$padrao[0], $padrao[1], $padrao[2], $padrao[3], $padrao[3] ? 0 : 1, '[]']);
             }
             $db->commit();
         } catch (Throwable $e) {
@@ -141,6 +143,32 @@ function thxFluxoInicializarRecorrencias($db)
         }
         return true;
     });
+}
+
+// Compatibilidade com quem já importou a primeira versão do cadastro.
+// Apenas o cadastro auxiliar recebe uma coluna nova, e somente ao inicializar/salvar.
+function thxFluxoGarantirModoValor($db)
+{
+    $stmt = $db->query("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'thx_fluxo_recorrencias' AND COLUMN_NAME = 'usar_ultimo_pago'");
+    if ((int) $stmt->fetchColumn() === 0) {
+        $db->exec('ALTER TABLE thx_fluxo_recorrencias ADD COLUMN usar_ultimo_pago TINYINT(1) NOT NULL DEFAULT 1');
+    }
+}
+
+function thxFluxoUsaUltimoPago($rec)
+{
+    // Lançamentos de controle já quitados na criação conservam o valor fixo.
+    return empty($rec['paga_inicial']) && (int) ($rec['usar_ultimo_pago'] ?? 1) === 1;
+}
+
+function thxFluxoModelosPrevia()
+{
+    $modelos = [];
+    foreach (thxFluxoPadroesRecorrentes() as $i => $p) {
+        $modelos[] = ['id' => $i + 1, 'nome' => $p[0], 'valor' => $p[1], 'dia' => $p[2],
+            'ativa' => 1, 'paga_inicial' => $p[3], 'usar_ultimo_pago' => $p[3] ? 0 : 1, 'nomes_historicos' => '[]'];
+    }
+    return $modelos;
 }
 
 function thxFluxoRecorrencias($db)
@@ -155,6 +183,80 @@ function thxFluxoAliases($rec)
         throw new RuntimeException('Não foi possível ler os nomes históricos.');
     }
     return array_values(array_unique(array_merge([$rec['nome']], $nomes)));
+}
+
+// Busca uma vez o histórico quitado, nunca usa valores em aberto nem mistura nomes semelhantes.
+// A referência é a competência mais recente, com data de pagamento/id como desempate.
+function thxFluxoPagamentoMaisRecente($atual, $candidato)
+{
+    if ((int) ($candidato['divida_paga'] ?? 0) !== 1 || !is_numeric($candidato['divida_valor'] ?? null)
+        || (float) $candidato['divida_valor'] < 0) {
+        return $atual;
+    }
+    $ano = (int) ($candidato['divida_ano'] ?? 0);
+    $mes = (int) ($candidato['divida_mes'] ?? 0);
+    if ($ano < 1900 || $ano > 2100 || $mes < 1 || $mes > 12) {
+        return $atual;
+    }
+    $ordem = [$ano, $mes, (string) ($candidato['divida_data_pagamento'] ?? ''), (int) $candidato['divida_id']];
+    if ($atual === null) {
+        return $candidato;
+    }
+    $anterior = [(int) $atual['divida_ano'], (int) $atual['divida_mes'], (string) ($atual['divida_data_pagamento'] ?? ''), (int) $atual['divida_id']];
+    return $ordem > $anterior ? $candidato : $atual;
+}
+
+function thxFluxoUltimosPagos($db, $recorrencias, $comVinculos = true, $antesAno = null, $antesMes = null)
+{
+    if (!$recorrencias) {
+        return [];
+    }
+    $porId = $porNome = [];
+    foreach ($recorrencias as $rec) {
+        $id = (int) $rec['id'];
+        $porId[$id] = true;
+        foreach (thxFluxoAliases($rec) as $nome) {
+            $porNome[thxFluxoNomeChave($nome)] = $id;
+        }
+    }
+    $sql = 'SELECT d.divida_id, d.divida_descricao, d.divida_valor, d.divida_paga, d.divida_ano, d.divida_mes, d.divida_data_pagamento';
+    $sql .= $comVinculos
+        ? ', g.recorrencia_id FROM dividas d LEFT JOIN thx_fluxo_recorrencia_geracoes g ON g.divida_id=d.divida_id'
+        : ', NULL AS recorrencia_id FROM dividas d';
+    $sql .= ' WHERE d.divida_paga=1 AND d.divida_valor >= 0 AND d.divida_ano BETWEEN 1900 AND 2100 AND d.divida_mes BETWEEN 1 AND 12';
+    $params = [];
+    if ($antesAno !== null && $antesMes !== null) {
+        $sql .= ' AND (d.divida_ano < ? OR (d.divida_ano = ? AND d.divida_mes < ?))';
+        $params = [(int) $antesAno, (int) $antesAno, (int) $antesMes];
+    }
+    $stmt = $db->prepare($sql);
+    $stmt->execute($params);
+    $ultimos = [];
+    while ($linha = $stmt->fetch(PDO::FETCH_ASSOC)) {
+        // O ID gravado na geração tem prioridade; nunca atribua vínculo alheio por descrição.
+        $id = (int) ($linha['recorrencia_id'] ?? 0);
+        if ($id !== 0) {
+            if (!isset($porId[$id])) {
+                continue;
+            }
+        } else {
+            $id = $porNome[thxFluxoNomeChave($linha['divida_descricao'])] ?? 0;
+            if (!$id) {
+                continue;
+            }
+        }
+        $ultimos[$id] = thxFluxoPagamentoMaisRecente($ultimos[$id] ?? null, $linha);
+    }
+    return $ultimos;
+}
+
+function thxFluxoPrevisao($rec, $ultimos)
+{
+    $ultimo = $ultimos[(int) $rec['id']] ?? null;
+    if (thxFluxoUsaUltimoPago($rec) && $ultimo !== null) {
+        return ['valor' => $ultimo['divida_valor'], 'origem' => 'Último pago · ' . sprintf('%02d/%04d', $ultimo['divida_mes'], $ultimo['divida_ano'])];
+    }
+    return ['valor' => $rec['valor'], 'origem' => thxFluxoUsaUltimoPago($rec) ? 'Valor inicial (sem pagamento anterior)' : 'Valor fixo'];
 }
 
 function thxFluxoHistoricoNomes($db)
@@ -232,13 +334,16 @@ function thxFluxoSalvarRecorrencia($db, $post)
                 }
             }
         }
-        $dados = [$nome, $valor, $dia, isset($post['ativa']) ? 1 : 0, isset($post['paga_inicial']) ? 1 : 0,
+        $pagaInicial = isset($post['paga_inicial']) ? 1 : 0;
+        $usarUltimoPago = !$pagaInicial && ($post['modo_valor'] ?? 'ultimo') === 'ultimo' ? 1 : 0;
+        thxFluxoGarantirModoValor($db);
+        $dados = [$nome, $valor, $dia, isset($post['ativa']) ? 1 : 0, $pagaInicial, $usarUltimoPago,
             json_encode(array_values($selecionados), JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)];
         if ($id) {
             $dados[] = $id;
-            $stmt = $db->prepare('UPDATE thx_fluxo_recorrencias SET nome=?, valor=?, dia=?, ativa=?, paga_inicial=?, nomes_historicos=? WHERE id=?');
+            $stmt = $db->prepare('UPDATE thx_fluxo_recorrencias SET nome=?, valor=?, dia=?, ativa=?, paga_inicial=?, usar_ultimo_pago=?, nomes_historicos=? WHERE id=?');
         } else {
-            $stmt = $db->prepare('INSERT INTO thx_fluxo_recorrencias (nome, valor, dia, ativa, paga_inicial, nomes_historicos) VALUES (?, ?, ?, ?, ?, ?)');
+            $stmt = $db->prepare('INSERT INTO thx_fluxo_recorrencias (nome, valor, dia, ativa, paga_inicial, usar_ultimo_pago, nomes_historicos) VALUES (?, ?, ?, ?, ?, ?, ?)');
         }
         $stmt->execute($dados);
         return $id ?: (int) $db->lastInsertId();
@@ -305,8 +410,10 @@ function thxFluxoGerarMes($db, $ano, $mes)
             // Insere tudo de uma vez, inclusive em instalações legadas com dividas não transacional.
             if ($regs) {
                 $params = [];
+                $ultimos = thxFluxoUltimosPagos($db, $regs, true, $ano, $mes);
                 foreach ($regs as $r) {
-                    array_push($params, $r['nome'], $r['valor'], $r['paga_inicial'], thxFluxoVencimento($ano, $mes, $r['dia']), $ano, $mes);
+                    $previsto = thxFluxoPrevisao($r, $ultimos);
+                    array_push($params, $r['nome'], $previsto['valor'], $r['paga_inicial'], thxFluxoVencimento($ano, $mes, $r['dia']), $ano, $mes);
                 }
                 $insert = $db->prepare('INSERT INTO dividas (divida_descricao, divida_valor, divida_paga, divida_vencimento, divida_ano, divida_mes) VALUES ' .
                     implode(',', array_fill(0, count($regs), '(?,?,?,?,?,?)')));

@@ -15,7 +15,7 @@ try {
             $nomesMap[thxFluxoNomeChave($nome)] = $chave;
         }
     }
-    $sql = 'SELECT d.divida_id, d.divida_descricao, d.divida_valor, d.divida_paga, d.divida_ano, d.divida_mes';
+    $sql = 'SELECT d.divida_id, d.divida_descricao, d.divida_valor, d.divida_paga, d.divida_ano, d.divida_mes, d.divida_data_pagamento';
     $sql .= $prontas ? ', g.recorrencia_id FROM dividas d LEFT JOIN thx_fluxo_recorrencia_geracoes g ON g.divida_id=d.divida_id' : ', NULL AS recorrencia_id FROM dividas d';
     $linhas = $db->query($sql . ' ORDER BY d.divida_ano, d.divida_mes, d.divida_id')->fetchAll(PDO::FETCH_ASSOC);
     $opcoesHistorico = [];
@@ -46,6 +46,12 @@ try {
             && ($modo === 'todas' || (int) $l['divida_paga'] === 1);
     }));
     $serie = thxFluxoSerieHistorica($selecionadas);
+    $ultimoPagamento = null;
+    if ($despesa !== 'todas') {
+        foreach ($selecionadas as $linha) {
+            $ultimoPagamento = thxFluxoPagamentoMaisRecente($ultimoPagamento, $linha);
+        }
+    }
 } catch (Throwable $e) {
     echo '<div class="alert alert-danger">Não foi possível carregar a evolução das dívidas. Nenhum dado foi alterado.</div>';
     return;
@@ -115,13 +121,14 @@ $label = $modo === 'pagas' ? 'Pago' : 'Lançado';
     <div class="thx-contadores">
         <div class="thx-contador">Primeiro mês<strong><?= thxFluxoReal($primeiro / 100) ?></strong><?= $periodoBR($primeiroMes) ?></div>
         <div class="thx-contador">Último mês com registro<strong><?= thxFluxoReal($ultimo / 100) ?></strong><?= $periodoBR($ultimoMes) ?></div>
+        <?php if ($ultimoPagamento !== null): ?><div class="thx-contador">Último pagamento individual<strong><?= thxFluxoReal($ultimoPagamento['divida_valor']) ?></strong><?= sprintf('%02d/%04d', $ultimoPagamento['divida_mes'], $ultimoPagamento['divida_ano']) ?></div><?php endif; ?>
         <div class="thx-contador">Variação<strong><?= $variacao > 0 ? '+' : '' ?><?= thxFluxoReal($variacao / 100) ?></strong><?= thxFluxoH($pct) ?></div>
         <div class="thx-contador">Total <?= strtolower($label) ?><strong><?= thxFluxoReal($soma / 100) ?></strong><?= (int) $quantidade ?> lançamentos · <?= count($serie) ?> meses</div>
         <div class="thx-contador">Média mensal<strong><?= thxFluxoReal($soma / count($serie) / 100) ?></strong>Meses com registros</div>
     </div>
     <div class="panel panel-default"><div class="panel-body">
         <div class="thx-grafico"><canvas id="thx-grafico-evolucao"></canvas></div>
-        <p class="text-muted">Valores agrupados pela competência no Caixa. Meses sem lançamento ficam em branco. O último mês pode ainda estar incompleto.</p>
+        <p class="text-muted">Valores históricos reais agrupados pela competência no Caixa. Se houver mais de um lançamento no mês, o gráfico mostra a soma; o último pagamento individual é o lançamento quitado mais recente por competência. Meses sem lançamento ficam em branco. O último mês pode ainda estar incompleto.</p>
     </div></div>
     <div class="row"><div class="col-sm-6"><p><strong>Menor valor mensal:</strong> <?= thxFluxoReal(min(array_column($serie, 'valor')) / 100) ?></p></div>
     <div class="col-sm-6"><p><strong>Maior valor mensal:</strong> <?= thxFluxoReal(max(array_column($serie, 'valor')) / 100) ?></p></div></div>

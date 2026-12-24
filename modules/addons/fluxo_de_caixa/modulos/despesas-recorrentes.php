@@ -53,15 +53,22 @@ try {
     return;
 }
 if (!$prontas):
+try {
+    $modelos = thxFluxoModelosPrevia();
+    $ultimos = thxFluxoUltimosPagos($db, $modelos, false);
+} catch (Throwable $e) {
+    echo '<div class="alert alert-danger">Não foi possível consultar o último pagamento. Nenhuma despesa foi criada.</div></div>';
+    return;
+}
 ?>
 <div class="panel panel-info">
     <div class="panel-heading"><h3>Começar com as despesas que você já utiliza</h3></div>
     <div class="panel-body">
-        <p>Importe os <?= count(thxFluxoPadroesRecorrentes()) ?> modelos fixos atuais. Depois revise o valor, dia e status de cada um. A inicialização cria apenas as tabelas de configuração; não cria nem altera cobranças.</p>
+        <p>Importe os <?= count($modelos) ?> modelos atuais. Por padrão, o valor da próxima cobrança será o último valor quitado da mesma despesa; se não houver pagamento anterior, será usado o valor inicial. Você pode escolher um valor fixo no cadastro. A inicialização não cria nem altera cobranças.</p>
         <div class="table-responsive"><table class="table table-striped table-condensed">
-        <thead><tr><th>Despesa</th><th>Valor previsto</th><th>Vencimento</th></tr></thead><tbody>
-        <?php foreach (thxFluxoPadroesRecorrentes() as $r): ?>
-        <tr><td><?= thxFluxoH($r[0]) ?></td><td><?= thxFluxoReal($r[1]) ?></td><td>Dia <?= (int) $r[2] ?></td></tr>
+        <thead><tr><th>Despesa</th><th>Valor inicial</th><th>Valor previsto</th><th>Vencimento</th></tr></thead><tbody>
+        <?php foreach ($modelos as $r): $previsto = thxFluxoPrevisao($r, $ultimos); ?>
+        <tr><td><?= thxFluxoH($r['nome']) ?></td><td><?= thxFluxoReal($r['valor']) ?></td><td><strong><?= thxFluxoReal($previsto['valor']) ?></strong><br><small><?= thxFluxoH($previsto['origem']) ?></small></td><td>Dia <?= (int) $r['dia'] ?></td></tr>
         <?php endforeach; ?>
         </tbody></table></div>
         <form method="post" action="<?= thxFluxoH($url) ?>">
@@ -74,6 +81,7 @@ if (!$prontas):
 try {
     $recorrencias = thxFluxoRecorrencias($db);
     $historicos = thxFluxoHistoricoNomes($db);
+    $ultimos = thxFluxoUltimosPagos($db, $recorrencias);
 } catch (Throwable $e) {
     echo '<div class="alert alert-danger">Não foi possível consultar as despesas. Tente novamente.</div></div>';
     return;
@@ -81,11 +89,11 @@ try {
 $ativas = 0;
 $totalAtivas = 0;
 $ocupados = [];
-$edicao = ['id' => 0, 'nome' => '', 'valor' => '', 'dia' => 1, 'ativa' => 1, 'paga_inicial' => 0, 'nomes_historicos' => '[]'];
+$edicao = ['id' => 0, 'nome' => '', 'valor' => '', 'dia' => 1, 'ativa' => 1, 'paga_inicial' => 0, 'usar_ultimo_pago' => 1, 'nomes_historicos' => '[]'];
 foreach ($recorrencias as $rec) {
     if ((int) $rec['ativa'] === 1) {
         $ativas++;
-        $totalAtivas += (float) $rec['valor'];
+        $totalAtivas += (float) thxFluxoPrevisao($rec, $ultimos)['valor'];
     }
     if ((int) $rec['id'] === $editId) {
         $edicao = $rec;
@@ -103,16 +111,16 @@ natcasesort($historicos);
     <div class="thx-card">Inativas<strong><?= count($recorrencias) - $ativas ?></strong></div>
     <div class="thx-card">Total mensal previsto<strong><?= thxFluxoReal($totalAtivas) ?></strong></div>
 </div>
-<div class="alert alert-info">Os valores abaixo são previsões. Meses já preenchidos não serão recalculados. Ao abrir um mês atual ou futuro vazio no Caixa, serão geradas as despesas ativas uma única vez. Dias 29, 30 e 31 são ajustados ao último dia de meses menores.</div>
+<div class="alert alert-info">Os valores abaixo são previsões. No modo automático, a próxima cobrança usa o último valor quitado da mesma despesa em uma competência anterior. Meses em aberto e meses já preenchidos não serão recalculados. Ao abrir um mês atual ou futuro vazio no Caixa, serão geradas as despesas ativas uma única vez. Dias 29, 30 e 31 são ajustados ao último dia de meses menores.</div>
 <div class="panel panel-default">
     <div class="panel-heading"><h3>Despesas cadastradas</h3></div>
     <div class="panel-body">
         <div class="thx-actions"><a href="<?= thxFluxoH($url . '#editar-recorrencia') ?>" class="btn btn-success"><i class="fa fa-plus"></i> Nova despesa</a>
         <a href="<?= thxFluxoH(HTTP_WHMCS_ADMIN . '/addonmodules.php?module=fluxo_de_caixa&tab=evolucao-dividas') ?>" class="btn btn-default">Ver evolução</a></div>
         <div class="table-responsive"><table class="table table-striped table-hover">
-            <thead><tr><th>Despesa</th><th>Valor mensal</th><th>Vencimento</th><th>Status</th><th style="text-align:right">Ações</th></tr></thead>
-            <tbody><?php foreach ($recorrencias as $rec): ?>
-                <tr><td><?= thxFluxoH($rec['nome']) ?></td><td><?= thxFluxoReal($rec['valor']) ?></td><td>Dia <?= (int) $rec['dia'] ?></td>
+            <thead><tr><th>Despesa</th><th>Valor mensal previsto</th><th>Vencimento</th><th>Status</th><th style="text-align:right">Ações</th></tr></thead>
+            <tbody><?php foreach ($recorrencias as $rec): $previsto = thxFluxoPrevisao($rec, $ultimos); ?>
+                <tr><td><?= thxFluxoH($rec['nome']) ?></td><td><strong><?= thxFluxoReal($previsto['valor']) ?></strong><br><small><?= thxFluxoH($previsto['origem']) ?></small></td><td>Dia <?= (int) $rec['dia'] ?></td>
                 <td><span class="label label-<?= $rec['ativa'] ? 'success' : 'default' ?>"><?= $rec['ativa'] ? 'Ativa' : 'Inativa' ?></span></td>
                 <td class="text-right"><a class="btn btn-xs btn-default" href="<?= thxFluxoH($url . '&recorrencia=' . (int) $rec['id'] . '#editar-recorrencia') ?>">Editar</a>
                 <a class="btn btn-xs btn-info" href="<?= thxFluxoH(HTTP_WHMCS_ADMIN . '/addonmodules.php?module=fluxo_de_caixa&tab=evolucao-dividas&despesa=r:' . (int) $rec['id']) ?>">Evolução</a></td></tr>
@@ -127,8 +135,18 @@ natcasesort($historicos);
 <input type="hidden" name="id" value="<?= (int) $edicao['id'] ?>">
 <div class="row">
 <div class="col-md-6 form-group"><label for="thx-nome">Nome da despesa</label><input class="form-control" id="thx-nome" name="nome" maxlength="255" required value="<?= thxFluxoH($edicao['nome']) ?>"></div>
-<div class="col-md-3 form-group"><label for="thx-valor">Valor mensal previsto (R$)</label><input class="form-control" id="thx-valor" name="valor" type="number" min="0" step=".01" max="999999999999.99" required value="<?= thxFluxoH($edicao['valor']) ?>"></div>
+<div class="col-md-3 form-group"><label for="thx-valor">Valor inicial / fixo (R$)</label><input class="form-control" id="thx-valor" name="valor" type="number" min="0" step=".01" max="999999999999.99" required value="<?= thxFluxoH($edicao['valor']) ?>"></div>
 <div class="col-md-3 form-group"><label for="thx-dia">Dia do vencimento</label><input class="form-control" id="thx-dia" name="dia" type="number" min="1" max="31" required value="<?= (int) $edicao['dia'] ?>"></div>
+</div>
+<div class="form-group"><label for="thx-modo-valor">Como calcular a próxima cobrança</label>
+<select class="form-control" name="modo_valor" id="thx-modo-valor">
+<option value="ultimo" <?= thxFluxoUsaUltimoPago($edicao) ? 'selected' : '' ?>>Usar último pagamento (automático)</option>
+<option value="fixo" <?= !thxFluxoUsaUltimoPago($edicao) ? 'selected' : '' ?>>Usar valor fixo informado</option>
+</select>
+<p class="help-block">O valor inicial serve de fallback quando não há pagamento anterior. Lançamentos de controle criados como pagos mantêm o valor fixo.</p>
+<?php if (isset($ultimos[(int) $edicao['id']])): $ultimo = $ultimos[(int) $edicao['id']]; ?>
+<p><strong>Último pagamento:</strong> <?= thxFluxoReal($ultimo['divida_valor']) ?> · <?= sprintf('%02d/%04d', $ultimo['divida_mes'], $ultimo['divida_ano']) ?></p>
+<?php endif; ?>
 </div>
 <div class="checkbox"><label><input type="checkbox" name="ativa" value="1" <?= $edicao['ativa'] ? 'checked' : '' ?>> Ativa: gerar nos próximos meses vazios</label></div>
 <div class="checkbox"><label><input type="checkbox" name="paga_inicial" value="1" <?= $edicao['paga_inicial'] ? 'checked' : '' ?>> Criar como paga (somente lançamentos de controle, como a meta de investimentos)</label></div>
