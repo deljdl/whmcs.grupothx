@@ -45,9 +45,37 @@ function thxFluxoH($valor)
     return htmlspecialchars((string) $valor, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 }
 
+function thxFluxoNomeBase($nome)
+{
+    $nome = trim((string) $nome);
+    // Remove apenas um intervalo de datas válido no FINAL da descrição.
+    // Ex.: VPS Platinum - dominio (03/01/2023 - 02/02/2023).
+    // Parcelas, nomes diferentes, planos e outros parênteses continuam distintos.
+    if (preg_match('/^(.+?)\s*\(\s*(\d{2})\/(\d{2})\/(\d{4})\s*[-–—]\s*(\d{2})\/(\d{2})\/(\d{4})\s*\)$/uD', $nome, $m)
+        && checkdate((int) $m[3], (int) $m[2], (int) $m[4])
+        && checkdate((int) $m[6], (int) $m[5], (int) $m[7])
+        && [(int) $m[4], (int) $m[3], (int) $m[2]] <= [(int) $m[7], (int) $m[6], (int) $m[5]]) {
+        $nome = trim($m[1]);
+    }
+    return $nome;
+}
+
 function thxFluxoNomeChave($nome)
 {
-    return mb_strtolower(trim((string) $nome), 'UTF-8');
+    return mb_strtolower(thxFluxoNomeBase($nome), 'UTF-8');
+}
+
+function thxFluxoNomesUnicos($nomes)
+{
+    $unicos = [];
+    foreach ($nomes as $nome) {
+        $base = thxFluxoNomeBase($nome);
+        $chave = thxFluxoNomeChave($base);
+        if ($chave !== '' && !isset($unicos[$chave])) {
+            $unicos[$chave] = $base;
+        }
+    }
+    return array_values($unicos);
 }
 
 function thxFluxoReal($valor)
@@ -182,7 +210,7 @@ function thxFluxoAliases($rec)
     if (!is_array($nomes)) {
         throw new RuntimeException('Não foi possível ler os nomes históricos.');
     }
-    return array_values(array_unique(array_merge([$rec['nome']], $nomes)));
+    return thxFluxoNomesUnicos(array_merge([$rec['nome']], $nomes));
 }
 
 // Busca uma vez o histórico quitado, nunca usa valores em aberto nem mistura nomes semelhantes.
@@ -216,7 +244,12 @@ function thxFluxoUltimosPagos($db, $recorrencias, $comVinculos = true, $antesAno
         $id = (int) $rec['id'];
         $porId[$id] = true;
         foreach (thxFluxoAliases($rec) as $nome) {
-            $porNome[thxFluxoNomeChave($nome)] = $id;
+            $chave = thxFluxoNomeChave($nome);
+            if (array_key_exists($chave, $porNome) && $porNome[$chave] !== $id) {
+                $porNome[$chave] = 0; // ambíguo: não adivinhar qual cadastro recebe esse histórico.
+            } else {
+                $porNome[$chave] = $id;
+            }
         }
     }
     $sql = 'SELECT d.divida_id, d.divida_descricao, d.divida_valor, d.divida_paga, d.divida_ano, d.divida_mes, d.divida_data_pagamento';
@@ -263,7 +296,7 @@ function thxFluxoHistoricoNomes($db)
 {
     // Converte a descrição para UTF-8 antes da comparação binária, inclusive em tabelas legadas latin1.
     $nomes = $db->query("SELECT DISTINCT CONVERT(divida_descricao USING utf8mb4) COLLATE utf8mb4_bin AS nome FROM dividas WHERE divida_descricao IS NOT NULL AND divida_descricao <> '' ORDER BY nome")->fetchAll(PDO::FETCH_COLUMN);
-    return array_map('strval', $nomes);
+    return thxFluxoNomesUnicos($nomes);
 }
 
 function thxFluxoSalvarRecorrencia($db, $post)
@@ -405,6 +438,14 @@ function thxFluxoGerarMes($db, $ano, $mes)
         $regs = array_values(array_filter(thxFluxoRecorrencias($db), function ($rec) {
             return (int) $rec['ativa'] === 1;
         }));
+        $nomesAtivos = [];
+        foreach ($regs as $r) {
+            $chave = thxFluxoNomeChave($r['nome']);
+            if (isset($nomesAtivos[$chave])) {
+                throw new RuntimeException('Há despesas ativas com o mesmo nome-base. Revise o cadastro antes de gerar.');
+            }
+            $nomesAtivos[$chave] = true;
+        }
         $db->beginTransaction();
         try {
             // Insere tudo de uma vez, inclusive em instalações legadas com dividas não transacional.

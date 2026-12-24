@@ -103,7 +103,7 @@ foreach ($recorrencias as $rec) {
     }
 }
 $selecionados = array_fill_keys(array_map('thxFluxoNomeChave', thxFluxoAliases($edicao)), true);
-$historicos = array_values(array_unique(array_merge($historicos, thxFluxoAliases($edicao))));
+$historicos = thxFluxoNomesUnicos(array_merge($historicos, thxFluxoAliases($edicao)));
 natcasesort($historicos);
 ?>
 <div class="thx-resumo">
@@ -152,7 +152,7 @@ natcasesort($historicos);
 <div class="checkbox"><label><input type="checkbox" name="paga_inicial" value="1" <?= $edicao['paga_inicial'] ? 'checked' : '' ?>> Criar como paga (somente lançamentos de controle, como a meta de investimentos)</label></div>
 <hr>
 <h4>Vincular histórico antigo</h4>
-<p>Selecione apenas os nomes que correspondem à mesma despesa. Os valores e as descrições originais não serão alterados.</p>
+<p>Períodos de cobrança entre parênteses no fim da descrição são agrupados automaticamente. Para nomes-base diferentes, selecione apenas os que correspondem à mesma despesa. Os valores e as descrições originais não serão alterados.</p>
 <input type="search" class="form-control" id="thx-filtrar-nomes" placeholder="Buscar nome histórico..." style="margin-bottom:8px">
 <div class="thx-lista-nomes" id="thx-nomes">
     <?php foreach ($historicos as $n):

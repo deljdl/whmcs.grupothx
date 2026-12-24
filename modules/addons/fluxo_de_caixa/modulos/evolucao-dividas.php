@@ -12,7 +12,12 @@ try {
         $chave = 'r:' . (int) $rec['id'];
         $opcoesRec[$chave] = $rec['nome'] . ($rec['ativa'] ? '' : ' (inativa)');
         foreach (thxFluxoAliases($rec) as $nome) {
-            $nomesMap[thxFluxoNomeChave($nome)] = $chave;
+            $chaveNome = thxFluxoNomeChave($nome);
+            if (array_key_exists($chaveNome, $nomesMap) && $nomesMap[$chaveNome] !== $chave) {
+                $nomesMap[$chaveNome] = null; // nomes ambíguos ficam como histórico avulso.
+            } else {
+                $nomesMap[$chaveNome] = $chave;
+            }
         }
     }
     $sql = 'SELECT d.divida_id, d.divida_descricao, d.divida_valor, d.divida_paga, d.divida_ano, d.divida_mes, d.divida_data_pagamento';
@@ -20,7 +25,7 @@ try {
     $linhas = $db->query($sql . ' ORDER BY d.divida_ano, d.divida_mes, d.divida_id')->fetchAll(PDO::FETCH_ASSOC);
     $opcoesHistorico = [];
     foreach ($linhas as &$linha) {
-        $nome = trim((string) $linha['divida_descricao']);
+        $nome = thxFluxoNomeBase($linha['divida_descricao']);
         $chaveNome = thxFluxoNomeChave($nome);
         $chaveRec = 'r:' . (int) $linha['recorrencia_id'];
         if (!empty($linha['recorrencia_id']) && isset($opcoesRec[$chaveRec])) {
@@ -70,7 +75,7 @@ $label = $modo === 'pagas' ? 'Pago' : 'Lançado';
 </style>
 <div class="thx-evolucao">
     <h2>Evolução de despesas</h2>
-    <p>Escolha uma despesa do histórico ou do cadastro recorrente. Os nomes vinculados são reunidos na mesma série; despesas diferentes não são misturadas por palavras parecidas.</p>
+    <p>Escolha uma despesa do histórico ou do cadastro recorrente. Os nomes vinculados são reunidos na mesma série; períodos de cobrança no final da descrição são agrupados automaticamente. Despesas diferentes não são misturadas por palavras parecidas.</p>
     <form method="get" action="<?= thxFluxoH(HTTP_WHMCS_ADMIN . '/addonmodules.php') ?>">
         <input type="hidden" name="module" value="fluxo_de_caixa">
         <input type="hidden" name="tab" value="evolucao-dividas">
