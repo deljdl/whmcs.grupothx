@@ -68,21 +68,45 @@ function getBarCode($codigo, $imgStyle = 'display: block')
         return false;
     }
 
-    $cacheDir = $_SERVER['DOCUMENT_ROOT'] . '/thx/barcodes';
+    // ROOT_WHMCS é válido também no cron, onde DOCUMENT_ROOT pode estar vazio.
+    $cacheDir = rtrim(ROOT_WHMCS, '/') . '/thx/barcodes';
     $cacheUrl = rtrim(HTTP_WHMCS, '/') . '/thx/barcodes';
 
-
-
-    if (!is_dir($cacheDir)) {
-        mkdir($cacheDir, 0777, true);
+    if (!is_dir($cacheDir) && !@mkdir($cacheDir, 0755, true) && !is_dir($cacheDir)) {
+        error_log('[THX] Diretório de códigos de barras indisponível.');
+        return false;
     }
 
     $file = $cacheDir . '/' . md5($codigo) . '.png';
+    $signature = "\x89PNG\r\n\x1a\n";
 
-    if (!file_exists($file)) {
-        $tmp = I2of5::picture($codigo);
-        copy($tmp, $file);
-        $status = 'gerado';
+    if (!is_file($file) || !is_readable($file) || @filesize($file) <= 8
+        || @file_get_contents($file, false, null, 0, 8) !== $signature) {
+        // I2of5 devolve uma data URI. Decodificar localmente não depende de allow_url_fopen.
+        $prefix = 'data:image/png;base64,';
+        $tmp = null;
+        try {
+            $data = I2of5::picture($codigo);
+            $png = is_string($data) && str_starts_with($data, $prefix)
+                ? base64_decode(substr($data, strlen($prefix)), true) : false;
+            if (!is_string($png) || strlen($png) <= 8 || substr($png, 0, 8) !== $signature) {
+                throw new \RuntimeException('PNG inválido.');
+            }
+            if (!is_writable($cacheDir)) throw new \RuntimeException('Diretório não gravável.');
+            $tmp = @tempnam($cacheDir, '.barcode-');
+            if ($tmp === false || realpath(dirname($tmp)) !== realpath($cacheDir)
+                || @file_put_contents($tmp, $png, LOCK_EX) !== strlen($png)
+                || !@chmod($tmp, 0644) || !@rename($tmp, $file)) {
+                throw new \RuntimeException('Falha ao salvar PNG.');
+            }
+            clearstatcache(true, $file);
+            $status = 'gerado';
+        } catch (\Throwable $e) {
+            error_log('[THX] Não foi possível gerar o PNG do código de barras.');
+            return false;
+        } finally {
+            if (is_string($tmp) && is_file($tmp)) @unlink($tmp);
+        }
     } else {
         $status = 'cache';
     }
