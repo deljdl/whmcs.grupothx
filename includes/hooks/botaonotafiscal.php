@@ -58,6 +58,11 @@ add_hook('AdminAreaHeaderOutput', 1, function($vars)
             }
             $pathSavedPdfNota = ThxNfseHomologacao::legacyPath($idFaturaParaEnvio);
             $arquivoName = basename($pathSavedPdfNota);
+            // A URI da requisição AJAX pode já estar escapada pelo WHMCS.
+            // Monte o destino pelo ID validado, sem reutilizar a query da requisição.
+            $urlReenvio = rtrim(HTTP_WHMCS_ADMIN, '/').'/invoices.php?'.http_build_query([
+                'action'=>'edit', 'id'=>$idFaturaParaEnvio, 'checarnota'=>$idFaturaParaEnvio, 'reenviar'=>'true'
+            ], '', '&', PHP_QUERY_RFC3986);
             $notaHomologacao = is_file($pathSavedPdfNota) && ThxNfseHomologacao::legacyTestPdf($idFaturaParaEnvio);
 
             $blocoGerarNota = '
@@ -97,7 +102,7 @@ add_hook('AdminAreaHeaderOutput', 1, function($vars)
                                 Reenvie o PDF da fatura <strong>#'.$idFaturaParaEnvio.'</strong> sem emitir outra nota.
                             </p>
 
-                            <a class="btn btn-primary" href="'.htmlspecialchars(urlAtual().'&reenviar=true',ENT_QUOTES,'UTF-8').'">
+                            <a class="btn btn-primary" href="'.htmlspecialchars($urlReenvio,ENT_QUOTES,'UTF-8').'">
                                 <i class="fas fa-file-invoice" style="margin-right:5px;"></i>
                                 Reenviar a mesma nota
                             </a>
