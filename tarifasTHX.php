@@ -1894,7 +1894,7 @@ final class ThxNfseHomologacao
         $url = self::ENDPOINT.($params ? '?'.http_build_query($params, '', '&', PHP_QUERY_RFC3986) : '');
         $ch = curl_init($url);
         curl_setopt_array($ch, [
-            CURLOPT_CONNECTTIMEOUT=>$discovery ? 3 : 5, CURLOPT_TIMEOUT=>$discovery ? 6 : ($pdf ? 40 : 15),
+            CURLOPT_CONNECTTIMEOUT=>$discovery ? 3 : 5, CURLOPT_TIMEOUT=>$discovery ? 6 : ($pdf ? 40 : ($body !== null && ($params['acao'] ?? '') !== 'cancelar' ? 45 : 15)),
             CURLOPT_FOLLOWLOCATION=>false, CURLOPT_SSL_VERIFYPEER=>true, CURLOPT_SSL_VERIFYHOST=>2,
             CURLOPT_WRITEFUNCTION=>static function ($handle, string $chunk) use (&$buffer,$max): int {
                 if (strlen($buffer)+strlen($chunk)>$max) return 0;
