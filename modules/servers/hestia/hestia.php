@@ -176,6 +176,7 @@ function thxHestiaTransport(#[\SensitiveParameter] array $ctx, string $command,
         'v-list-user'=>[2,true], 'v-list-web-domain'=>[3,true],
         'v-list-dns-domain'=>[3,true], 'v-list-mail-domain'=>[3,true],
         'v-add-user'=>[5,false], 'v-add-domain'=>[3,false],
+        'v-schedule-letsencrypt-domain'=>[2,false],
         'v-suspend-user'=>[1,false], 'v-unsuspend-user'=>[1,false],
         'v-change-user-package'=>[2,false], 'v-change-user-password'=>[2,false],
         'v-delete-user'=>[1,false],
@@ -404,6 +405,38 @@ function thxHestiaRun(callable $operation): string
     }
 }
 
+/**
+ * Request the panel's native initial web certificate scheduler once, after
+ * verified new domain creation. SSL is asynchronous; scheduling failure must
+ * not mark an existing hosting account as uncreated or repeat a possibly
+ * successful request. No raw API response or secrets are logged.
+ */
+function thxHestiaScheduleWebSsl(#[\SensitiveParameter] array $ctx): void
+{
+    $message = 'Hestia SSL: agendamento não confirmado; confira a fila nativa antes de repetir.';
+    try {
+        $domain = thxHestiaRead($ctx,'v-list-web-domain',
+            [$ctx['username'],$ctx['domain'],'json'],$ctx['domain']);
+        if (is_array($domain) && ($domain['SSL'] ?? null) === 'yes') {
+            $message = 'Hestia SSL: domínio já possui certificado; nenhum agendamento adicional.';
+        } elseif (is_array($domain) && ($domain['SSL'] ?? null) === 'no'
+            && ($domain['SUSPENDED'] ?? null) === 'no'
+            && ($domain['LETSENCRYPT'] ?? null) === 'no') {
+            $response = thxHestiaTransport($ctx,'v-schedule-letsencrypt-domain',
+                [$ctx['username'],$ctx['domain']],false);
+            $message = $response['code'] === 0
+                ? 'Hestia SSL: primeira emissão web agendada na fila nativa.'
+                : 'Hestia SSL: agendamento recusado (código '.(int)$response['code'].'). Revise a fila e a permissão API.';
+        }
+    } catch (Throwable $e) {
+        // Do not resubmit an ambiguous mutating request.
+    }
+    if (function_exists('logActivity')) {
+        try { logActivity($message.' Serviço #'.(int)$ctx['serviceid'].'.'); }
+        catch (Throwable $e) { /* Hosting creation remains confirmed. */ }
+    }
+}
+
 function hestia_CreateAccount(#[\SensitiveParameter] array $params): string
 {
     return thxHestiaRun(function () use ($params) {
@@ -442,6 +475,7 @@ function hestia_CreateAccount(#[\SensitiveParameter] array $params): string
         if (thxHestiaDomainState($ctx,$row,$ip) !== 'complete') {
             throw new ThxHestiaError('A criação do domínio não foi integralmente confirmada; confira o Hestia antes de repetir.');
         }
+        thxHestiaScheduleWebSsl($ctx);
     });
 }
 
