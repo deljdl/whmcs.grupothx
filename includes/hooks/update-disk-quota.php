@@ -20,6 +20,10 @@ add_hook('AdminAreaHeaderOutput', 1, function($vars)
         return;
     }
 
+    if (!thxServicoUsaCpanel($idServico)) {
+        return;
+    }
+
     $hospedagem = getDadosHospedagemById($idServico);
 
     $textoBotao = '<i class="fas fa-hdd"></i>';

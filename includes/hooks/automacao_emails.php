@@ -35,7 +35,9 @@ add_hook('AdminAreaHeaderOutput', 1, function($vars)
         return;
     }
 
-
+    if (!thxServicoUsaCpanel($idServico)) {
+        return;
+    }
 
 	$textoBotao = '<i class="fa fa-envelope-o"></i>';
 	$titleBotao = 'Gerenciar E-mails';

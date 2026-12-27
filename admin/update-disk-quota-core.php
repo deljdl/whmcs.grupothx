@@ -26,6 +26,11 @@ elseif (isset($_GET['id']))
 
 
 
+if (!thxServicoUsaCpanel($idServico)) {
+    http_response_code(400);
+    exit('Recurso exclusivo para serviços cPanel.');
+}
+
 $servico = Capsule::table('tblhosting')
     ->where('id', $idServico)
     ->first();

@@ -43,6 +43,9 @@ add_hook('AdminAreaHeaderOutput', 1, function($vars)
         return;
     }
 
+    if (!thxServicoUsaCpanel($idServico)) {
+        return;
+    }
 
     $textoBotao = '<i class="fa fa-cog"></i>';
     $titleBotao = 'Gerenciar cPanel';

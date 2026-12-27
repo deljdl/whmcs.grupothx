@@ -232,6 +232,11 @@ if(!$idServico)
     die('Serviço inválido');
 }
 
+if (!thxServicoUsaCpanel($idServico)) {
+    http_response_code(400);
+    exit('Recurso exclusivo para serviços cPanel.');
+}
+
 $hospedagem = getDadosHospedagemById($idServico);
 
 $server = Capsule::table('tblservers')

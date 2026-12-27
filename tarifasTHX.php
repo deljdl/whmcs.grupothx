@@ -1153,6 +1153,21 @@ function getDadosClienteById($id)
 	return $ret;
 }
 
+// As ferramentas administrativas WHM/cPanel só se aplicam a serviços cPanel.
+function thxServicoUsaCpanel(int $idServico): bool
+{
+    if ($idServico <= 0) {
+        return false;
+    }
+    return Capsule::table('tblhosting as h')
+        ->join('tblproducts as p', 'p.id', '=', 'h.packageid')
+        ->join('tblservers as s', 's.id', '=', 'h.server')
+        ->where('h.id', $idServico)
+        ->where('p.servertype', 'cpanel')
+        ->where('s.type', 'cpanel')
+        ->exists();
+}
+
 function getDadosHospedagemById($id)
 {
     $ret = localAPI('GetClientsProducts', ['serviceid' => $id], false);
