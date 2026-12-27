@@ -93,9 +93,11 @@ function thxNotaFiscalNoInvoiceCreated(int $invoiceId, array $invoice): bool
         if (!in_array($status, ['autorizada','legado'], true) || empty($result['pdf'])) {
             error_log('[THX NFS-e] Fatura '.$invoiceId.': não há PDF autorizado para enviar ('.$status.').');
             if ($status === 'rejeitada') {
-                thxAvisarFalhaEmissaoNfse($invoiceId, 'A API fiscal rejeitou a emissão.');
-            } elseif (in_array($status, ['indeterminado','conflito'], true)) {
-                thxAvisarFalhaEmissaoNfse($invoiceId, 'A API fiscal não confirmou a emissão. A referência da fatura foi preservada.', true);
+                thxAvisarFalhaEmissaoNfse($invoiceId, (string)($result['message'] ?? 'A API fiscal rejeitou a emissão.'));
+            } elseif (in_array($status, ['indeterminado','conflito','reservada','pendente','enviando'], true)) {
+                thxAvisarFalhaEmissaoNfse($invoiceId, (string)($result['message'] ?? 'A API fiscal não confirmou a emissão. A referência da fatura foi preservada.'), true);
+            } elseif ($status === 'autorizada') {
+                thxAvisarFalhaEmissaoNfse($invoiceId, (string)($result['message'] ?? 'Nota autorizada, mas PDF indisponível.'). ' Use o mesmo botão no WHMCS para recuperar o PDF; não emita outra nota.', true);
             }
             return false;
         }
@@ -118,6 +120,9 @@ function thxNotaFiscalNoInvoiceCreated(int $invoiceId, array $invoice): bool
         return $homologacao && !(defined('DEBUG_NOTAS') && DEBUG_NOTAS);
     } catch (ThxNfseEmissaoNaoAplicavel $e) {
         // Fatura/pedido cancelado ou outra execução já em andamento: sem alerta.
+        return false;
+    } catch (\DomainException $e) {
+        if ($clienteMarcado) thxAvisarFalhaEmissaoNfse($invoiceId, $e->getMessage(), true);
         return false;
     } catch (\Throwable $e) {
         error_log('[THX NFS-e] Fatura '.$invoiceId.' sem envio fiscal: '.get_class($e).' no Invoice Created.');
