@@ -2122,6 +2122,30 @@ final class ThxNfseHomologacao
         return ['reference'=>$ref,'status'=>$status,'pdf'=>$ready,'legacy'=>is_file(self::legacyPath($id)),'message'=>$msg];
     }
 
+    private static function finishNewEmission(string $dir,string $ref,array $result,string $message,bool $automatico): array
+    {
+        $out = self::applyResult($dir,$ref,$result,$message);
+        // O cron já faz o envio no hook Invoice Created. Consultas/reenvios
+        // de uma nota autorizada não passam por aqui.
+        if ($automatico || ($out['status'] ?? '') !== 'autorizada') return $out;
+        $id = (int)substr($ref,7);
+        $pdf = self::legacyPath($id);
+        if (empty($out['pdf']) || !self::samePdf($pdf,self::pdfPath($dir,$ref,'autorizada'))) {
+            $out['message'] .= ' PDF indisponível para envio; recupere o documento e use Reenviar a mesma nota.';
+            return $out;
+        }
+        try {
+            $sent = thxEnviarNotaFiscal($id,$pdf,self::$ambiente === 'homologacao',false);
+            $out['message'] .= !empty($sent['email'])
+                ? ' Envio por e-mail aceito; notificação WhatsApp processada conforme os contatos cadastrados.'
+                : ' Não foi possível confirmar o envio por e-mail. Confira antes de usar Reenviar a mesma nota.';
+        } catch (\Throwable $e) {
+            error_log('[THX NFS-e] Fatura '.$id.': envio manual incompleto ('.get_class($e).').');
+            $out['message'] .= ' A nota está autorizada, mas o envio não foi confirmado por completo. Confira antes de reenviar.';
+        }
+        return $out;
+    }
+
     public static function verificarSePodeEmitir(int $id): void
     {
         $status = Capsule::table('tblinvoices')->where('id',$id)->value('status');
@@ -2222,12 +2246,12 @@ final class ThxNfseHomologacao
             if ($new) Capsule::table(self::table())->insert(['reference'=>$ref,'invoice_id'=>$id,'revision'=>$revision,'payload'=>$body,'fiscal_status'=>'reservada']);
             $reply = self::request([],$body);
             $result = self::readResult($reply,$ref);
-            if ($result) return self::applyResult($dir,$ref,$result,self::describe($reply));
+            if ($result) return self::finishNewEmission($dir,$ref,$result,self::describe($reply),$automatico);
             $message = self::describe($reply);
             if (in_array($reply[0],[0,202,503],true) || $reply[1] === null || ($reply[1]['codigo'] ?? '') === 'EMISSAO_REJEITADA') {
                 $check = self::request(['referencia'=>$ref]);
                 $result = self::readResult($check,$ref);
-                if ($result) return self::applyResult($dir,$ref,$result,self::describe($check));
+                if ($result) return self::finishNewEmission($dir,$ref,$result,self::describe($check),$automatico);
             }
             $status = $reply[0] === 409 ? 'conflito' : ($reply[0] === 422 ? 'rejeitada' : 'indeterminado');
             self::patch($ref,['fiscal_status'=>$status]);
