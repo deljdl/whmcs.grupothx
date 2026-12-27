@@ -92,6 +92,62 @@ function alterarStatusEnvioEmail($hospedagem, $server, $email, $status)
 }
 
 
+/**
+ * Só é chamado após confirmação da API cPanel/WHM.
+ * Falha de notificação nunca desfaz ou altera o resultado do bloqueio.
+ */
+function notificarStatusEnvioEmail(array $hospedagem, string $status, ?string $email = null): string
+{
+    $idServico = (int)($hospedagem['id'] ?? 0);
+    $dominio = trim((string)($hospedagem['domain'] ?? ''));
+    if ($idServico < 1 || $dominio === '' || !in_array($status,['bloquear','desbloquear'],true)) {
+        return 'Aviso não enviado: serviço ou ação inválida.';
+    }
+    if ($email !== null && !filter_var($email,FILTER_VALIDATE_EMAIL)) {
+        return 'Aviso não enviado: endereço inválido.';
+    }
+
+    try {
+        // Resolva o titular pelo serviço, nunca por um ID informado pelo navegador.
+        $clienteId = (int)Capsule::table('tblhosting')->where('id',$idServico)->value('userid');
+    } catch (\Throwable $e) {
+        return 'Aviso não enviado: não foi possível identificar o titular.';
+    }
+    if ($clienteId < 1) return 'Aviso não enviado: titular não localizado.';
+
+    $esc = static fn(string $s): string => str_replace(['{','}'],['&#123;','&#125;'],htmlspecialchars($s,ENT_QUOTES | ENT_SUBSTITUTE,'UTF-8'));
+    $alvo = $email === null ? 'das contas de e-mail da hospedagem '.$dominio : 'da conta de e-mail '.$email;
+    if ($status === 'bloquear') {
+        $assunto = 'Envio de e-mail temporariamente bloqueado';
+        $titulo = 'Seu envio de e-mails foi temporariamente bloqueado';
+        $texto = 'Por segurança, o envio de mensagens '.$alvo.' foi temporariamente bloqueado. '
+            .'O bloqueio é somente para envio; o recebimento e o acesso à caixa de e-mail não foram alterados por esta ação. '
+            .'Confira a segurança dos dispositivos e altere a senha da conta afetada. '
+            .'Entre em contato com nosso suporte para orientações e liberação do envio.';
+    } else {
+        $assunto = 'Envio de e-mail liberado';
+        $titulo = 'Seu envio de e-mails foi liberado';
+        $texto = 'O envio de mensagens '.$alvo.' foi liberado. '
+            .'A restrição de envio foi removida. Se tiver dificuldades, entre em contato com nosso suporte.';
+    }
+    $html = '<p>Olá!</p><p><strong>'.$esc($titulo).'</strong></p><p>'.$esc($texto).'</p>';
+    $whats = '*'.$titulo."*\n\n".$texto;
+
+    $emailOk = false;
+    try {
+        $emailOk = enviaEmailTHX('', $clienteId, $assunto, $html);
+    } catch (\Throwable $e) {
+        error_log('[THX e-mails] Falha no aviso por e-mail para serviço '.$idServico.': '.get_class($e));
+    }
+    try {
+        $whatsapp = enviaWhatsAppTodosOsContatos($clienteId,$whats);
+    } catch (\Throwable $e) {
+        error_log('[THX e-mails] Falha no aviso WhatsApp para serviço '.$idServico.': '.get_class($e));
+        $whatsapp = 'não confirmado';
+    }
+    return 'Aviso ao cliente: e-mail '.($emailOk ? 'aceito' : 'não confirmado').'; WhatsApp '.$whatsapp.'.';
+}
+
 function getCaminhoArquivo($idServico) {
     $hash = hash_hmac('sha256', $idServico, EMAIL_STORAGE_SECRET);
     return EMAIL_STORAGE_DIR . "data_{$hash}.json";
@@ -269,6 +325,8 @@ if($acao == 'alterarStatusEnvioConta')
             echo 'Toda a conta foi desbloqueada para envio externo.';
         }
 
+        $aviso = notificarStatusEnvioEmail($hospedagem,$status);
+        echo '<br><br>'.htmlspecialchars($aviso,ENT_QUOTES,'UTF-8');
         echo '</div>';
 
         $debug = ob_get_clean();
@@ -343,11 +401,12 @@ if($acao == 'alterarStatusEnvio')
         $retorno['result']['status'] == 1
     )
     {
+        $aviso = notificarStatusEnvioEmail($hospedagem,$status,$email);
         echo json_encode(array(
             'sucesso' => true,
-            'mensagem' => ($status == 'bloquear')
+            'mensagem' => (($status == 'bloquear')
                 ? 'Envio bloqueado.'
-                : 'Envio desbloqueado.'
+                : 'Envio desbloqueado.').' '.htmlspecialchars($aviso,ENT_QUOTES,'UTF-8')
         ));
         exit;
     }
