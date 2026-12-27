@@ -1928,7 +1928,55 @@ final class ThxNfseHomologacao
         foreach (array_slice((array)($data['erros_sefin'] ?? []),0,4) as $item) {
             if (is_array($item)) $msg .= ' '.($item['codigo'] ?? '').' '.($item['descricao'] ?? '');
         }
-        return mb_substr('HTTP '.$http.': '.$msg,0,900);
+        $msg = mb_substr('HTTP '.$http.': '.$msg,0,900);
+        $codes = self::errorCodes($reply);
+        if (in_array('E0244',$codes,true)) {
+            $msg .= ' Ação: confira o endereço fiscal do CNPJ do tomador (cidade, UF, CEP, logradouro, número e bairro) no cadastro oficial. Salve os dados corretos no WHMCS e use Emitir NFS-e novamente. Não altere apenas o município mantendo um CEP incompatível.';
+        } elseif (in_array('E0008',$codes,true)) {
+            $msg .= ' Ação: confira a sincronização do relógio do servidor e a diferença de horário da SEFIN. Consulte a mesma referência antes de qualquer nova tentativa.';
+        }
+        return $msg;
+    }
+
+    public static function errorCodes(array $reply): array
+    {
+        $codes = [];
+        foreach ((array)($reply[1]['erros_sefin'] ?? []) as $item) {
+            if (is_array($item) && is_string($item['codigo'] ?? null)) $codes[] = $item['codigo'];
+        }
+        return array_values(array_unique($codes));
+    }
+
+    public static function isMunicipalityRejection(array $reply, string $ref): bool
+    {
+        [$http,$data] = $reply;
+        return $http === 422 && ($data['codigo'] ?? '') === 'EMISSAO_REJEITADA'
+            && ($data['status'] ?? '') === 'rejeitada'
+            && ($data['referencia'] ?? '') === $ref && ($data['origem'] ?? '') === 'whmcs'
+            && ($data['ambiente'] ?? '') === self::$ambiente
+            && empty($data['chave']) && self::errorCodes($reply) === ['E0244'];
+    }
+
+    public static function municipalityCorrectionPayload(string $original, string $current, string $ref): ?string
+    {
+        $old = json_decode($original,true,512,JSON_THROW_ON_ERROR);
+        $new = json_decode($current,true,512,JSON_THROW_ON_ERROR);
+        if (($old['cliente']['documento'] ?? '') === '' || ($old['cliente']['documento'] ?? '') !== ($new['cliente']['documento'] ?? '')) {
+            throw new \DomainException('O CPF/CNPJ do tomador foi alterado. Confira a nota e o cadastro antes de reemitir.');
+        }
+        $before = $old['cliente']['endereco'] ?? [];
+        $after = $new['cliente']['endereco'] ?? [];
+        $normalize = static fn($v) => preg_replace('/\\s+/u',' ',mb_strtoupper(trim((string)$v),'UTF-8'));
+        if ($normalize($before['cidade'] ?? '') === $normalize($after['cidade'] ?? '')
+            && $normalize($before['uf'] ?? '') === $normalize($after['uf'] ?? '')) return null;
+        foreach (['cidade','uf','cep','logradouro','numero','bairro'] as $field) {
+            if (empty($after[$field])) throw new \DomainException('Complete o endereço fiscal do tomador antes de reemitir.');
+        }
+        // Preserve CNPJ, competência, valor e descrição da operação rejeitada.
+        // A nova DPS só recebe uma correção de endereço, com histórico separado.
+        $old['referencia'] = $ref;
+        $old['cliente']['endereco'] = $after;
+        return json_encode($old,JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
     }
 
     public static function readResult(array $reply, string $ref): ?array
@@ -2110,6 +2158,7 @@ final class ThxNfseHomologacao
                 }
                 throw new \DomainException('A fatura já tem um PDF no fluxo antigo. Confirme o histórico antes de tentar emitir outra nota.');
             }
+            $correctedBody = null;
             $revision = (int)($row->revision ?? 0);
             $ref = $row->reference ?? 'fatura-'.$id;
             $remote = self::request(['referencia'=>$ref]);
@@ -2126,6 +2175,29 @@ final class ThxNfseHomologacao
                 $found = self::readResult($remote,$ref);
             }
             if ($op === 'cancelar') return self::cancelNote($dir,$row,$remote,$found,$input);
+            // Somente ação manual, após uma rejeição fiscal definitiva e uma mudança
+            // de município no cadastro. GET por referência reconcilia a DPS na SEFIN.
+            if (!$automatico && !$reissue && $row && $row->fiscal_status === 'rejeitada'
+                && $row->payload && !$row->access_key && !$row->cancel_payload
+                && ($input['reference'] ?? '') === $ref && self::isMunicipalityRejection($remote,$ref)) {
+                $next = 'fatura-'.$id.'-R'.($revision+1);
+                $correctedBody = self::municipalityCorrectionPayload($row->payload,self::payload($invoice,$next),$next);
+                if ($correctedBody !== null) {
+                    if (is_file(self::legacyPath($id)) && !self::legacyTestPdf($id,true)) {
+                        throw new \DomainException('Já existe PDF fiscal para esta fatura. Confira antes de reemitir.');
+                    }
+                    $nextRemote = self::request(['referencia'=>$next]);
+                    if ($nextRemote[0] !== 404 || ($nextRemote[1]['codigo'] ?? '') !== 'NAO_ENCONTRADO') {
+                        throw new \DomainException('Não foi possível confirmar que a próxima referência está livre. Nenhuma nota nova foi solicitada.');
+                    }
+                    self::applyResult($dir,$ref,$found);
+                    $ref = $next;
+                    ++$revision;
+                    $row = null;
+                    $remote = $nextRemote;
+                    $found = null;
+                }
+            }
             $new = !$row;
             if ($new && $found) {
                 Capsule::table(self::table())->insert(['reference'=>$ref,'invoice_id'=>$id,'revision'=>$revision,'fiscal_status'=>$found[0]]);
@@ -2146,7 +2218,7 @@ final class ThxNfseHomologacao
                 || !in_array($row->fiscal_status,['reservada','pendente','enviando','indeterminado'],true))) {
                 throw new \DomainException('Não é possível repetir esta emissão. Nenhuma referência nova foi criada.');
             }
-            $body = $row->payload ?? self::payload($invoice,$ref);
+            $body = $correctedBody ?? $row->payload ?? self::payload($invoice,$ref);
             if ($new) Capsule::table(self::table())->insert(['reference'=>$ref,'invoice_id'=>$id,'revision'=>$revision,'payload'=>$body,'fiscal_status'=>'reservada']);
             $reply = self::request([],$body);
             $result = self::readResult($reply,$ref);
