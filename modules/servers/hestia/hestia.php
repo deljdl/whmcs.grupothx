@@ -245,7 +245,21 @@ function thxHestiaTransport(#[\SensitiveParameter] array $ctx, string $command,
         if (trim($body) !== (string) $code) throw new ThxHestiaError('Código de retorno Hestia inconsistente.');
         return ['code'=>$code,'status'=>$status];
     }
-    if ($code !== 0) return ['code'=>$code,'status'=>$status,'data'=>null];
+    if ($code !== 0) {
+        // Hestia 1.10.x can map E_NOTEXIST to HTTP 400 rather than 404.
+        // Require the exact requested object error, never mistake an access-key
+        // or missing parent user error for a missing account/domain.
+        $object = match ($command) {
+            'v-list-user' => 'user '.$args[0],
+            'v-list-web-domain' => 'web domain '.$args[1],
+            'v-list-dns-domain' => 'dns domain '.$args[1],
+            'v-list-mail-domain' => 'mail domain '.$args[1],
+            default => null,
+        };
+        $missing = $code === 3 && in_array($status,[400,404],true) && $object !== null
+            && trim($body) === "Error: ".$object." doesn't exist";
+        return ['code'=>$code,'status'=>$status,'data'=>null,'missing'=>$missing];
+    }
     try { $data = json_decode($body,true,512,JSON_THROW_ON_ERROR); }
     catch (Throwable $e) { throw new ThxHestiaError('Consulta Hestia retornou JSON inválido.'); }
     if (!is_array($data) || array_is_list($data)) throw new ThxHestiaError('Consulta Hestia retornou estrutura inválida.');
@@ -266,7 +280,7 @@ function thxHestiaCode(int $code): string
 function thxHestiaRead(#[\SensitiveParameter] array $ctx,string $command,array $args,string $key): ?array
 {
     $r = thxHestiaTransport($ctx,$command,$args,true);
-    if ($r['code'] === 3 && $r['status'] === 404) return null;
+    if ($r['missing'] ?? false) return null;
     if ($r['code'] !== 0) throw new ThxHestiaError(thxHestiaCode($r['code']));
     $d = $r['data'];
     if (count($d)!==1 || !array_key_exists($key,$d) || !is_array($d[$key])) {
