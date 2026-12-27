@@ -309,25 +309,49 @@ function thxHestiaCreated(array $row): string
     return $stamp;
 }
 
-function thxHestiaMac(#[\SensitiveParameter] array $ctx,string $stamp): string
+function thxHestiaMac(#[\SensitiveParameter] array $ctx,string $stamp,bool $terminated = false): string
 {
     // Account creation time/date is server-managed and survives password/package
     // changes (RKEY does not). Bind to this exact service and server; a rotation
     // of the API key intentionally requires manual ownership revalidation.
-    $data = json_encode(['thx-hestia-owner-v1',$ctx['serviceid'],$ctx['serverid'],
+    $data = json_encode([$terminated ? 'thx-hestia-terminated-v1' : 'thx-hestia-owner-v1',$ctx['serviceid'],$ctx['serverid'],
         $ctx['host'],$ctx['ip'],$ctx['port'],$ctx['username'],$ctx['domain'],$stamp],JSON_THROW_ON_ERROR);
     return hash_hmac('sha256',$data,$ctx['secret']);
 }
 
-function thxHestiaBinding(#[\SensitiveParameter] array $ctx): ?string
+/**
+ * A confirmed termination is recorded separately from active ownership.
+ * Legacy v1 ownership remains valid, including for an explicit termination retry.
+ */
+function thxHestiaBindingState(#[\SensitiveParameter] array $ctx): ?array
 {
     $stored = $ctx['props']->get('THX Hestia ownership v1');
     if ($stored === null || $stored === '') return null;
-    if (!is_string($stored) || !preg_match('/^v1:([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}):([a-f0-9]{64})$/D',$stored,$m)
-        || !hash_equals(thxHestiaMac($ctx,$m[1]),$m[2])) {
+    if (!is_string($stored) || !preg_match('/^(v1|terminated-v1):([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}):([a-f0-9]{64})$/D',$stored,$m)
+        || !hash_equals(thxHestiaMac($ctx,$m[2],$m[1]==='terminated-v1'),$m[3])) {
         throw new ThxHestiaError('Vínculo de propriedade Hestia inválido ou alterado; confira manualmente antes de administrar a conta.');
     }
-    return $m[1];
+    return ['stamp'=>$m[2],'terminated'=>$m[1]==='terminated-v1'];
+}
+
+function thxHestiaBinding(#[\SensitiveParameter] array $ctx): ?string
+{
+    $state = thxHestiaBindingState($ctx);
+    return $state !== null && !$state['terminated'] ? $state['stamp'] : null;
+}
+
+function thxHestiaMarkTerminated(#[\SensitiveParameter] array $ctx,array $state): void
+{
+    if ($state['terminated']) return;
+    $value = 'terminated-v1:'.$state['stamp'].':'.thxHestiaMac($ctx,$state['stamp'],true);
+    try {
+        thxHestiaOwnershipField($ctx['pid']);
+        if (thxHestiaBindingState($ctx) !== $state) throw new ThxHestiaError('Vínculo alterado.');
+        $ctx['props']->save(['THX Hestia ownership v1'=>$value]);
+        if ($ctx['props']->get('THX Hestia ownership v1') !== $value) throw new ThxHestiaError('Não confirmou encerramento.');
+    } catch (Throwable $e) {
+        throw new ThxHestiaError('Usuário Hestia ausente, mas não foi possível gravar o encerramento no WHMCS. Confira e repita Terminate antes de recriar.');
+    }
 }
 
 function thxHestiaBind(#[\SensitiveParameter] array $ctx,array $row): void
@@ -442,10 +466,10 @@ function hestia_CreateAccount(#[\SensitiveParameter] array $params): string
     return thxHestiaRun(function () use ($params) {
         $ctx = thxHestiaContext($params);
         [$package,$ip] = thxHestiaPackageOptions($params,$ctx);
-        $stamp = thxHestiaBinding($ctx);
+        $binding = thxHestiaBindingState($ctx);
         $row = thxHestiaRemoteUser($ctx);
         if ($row === null) {
-            if ($stamp !== null) throw new ThxHestiaError('O usuário vinculado não existe mais. Não será recriado automaticamente.');
+            if ($binding !== null && !$binding['terminated']) throw new ThxHestiaError('O usuário vinculado não existe mais. Não será recriado automaticamente. Confirme o encerramento com Terminate antes de recriar.');
             $password = thxHestiaPassword($params['password'] ?? null);
             $email = $params['clientsdetails']['email'] ?? null;
             if (!is_string($email) || strlen($email)>254 || !filter_var($email,FILTER_VALIDATE_EMAIL)
@@ -530,17 +554,24 @@ function hestia_TerminateAccount(#[\SensitiveParameter] array $params): string
 {
     return thxHestiaRun(function () use ($params) {
         $ctx = thxHestiaContext($params);
-        if (thxHestiaBinding($ctx) === null) throw new ThxHestiaError('Serviço sem vínculo Hestia verificado; não será excluído.');
+        $binding = thxHestiaBindingState($ctx);
+        if ($binding === null) throw new ThxHestiaError('Serviço sem vínculo Hestia verificado; não será excluído.');
         $row = thxHestiaRemoteUser($ctx);
-        // A confirmed prior binding + verified absence makes repeated termination safe.
-        if ($row === null) return;
+        // An explicit Terminate on a previously owned, now absent account
+        // also reconciles successful terminations from older module versions.
+        if ($row === null) {
+            thxHestiaMarkTerminated($ctx,$binding);
+            return;
+        }
+        // Signed termination never authorizes deletion of a recycled username.
+        if ($binding['terminated']) throw new ThxHestiaError('Serviço já encerrado, mas existe outro usuário com este nome no Hestia. Nenhuma alteração executada.');
         thxHestiaAssertOwned($ctx,$row);
         thxHestiaRequirePrimary($ctx);
         $r = thxHestiaTransport($ctx,'v-delete-user',[$ctx['username']],false);
         if (!in_array($r['code'],[0,3],true)) throw new ThxHestiaError(thxHestiaCode($r['code']));
         if (thxHestiaRemoteUser($ctx) !== null) throw new ThxHestiaError('Exclusão Hestia não confirmada. Não repita sem conferir.');
-        // Preserve the signed binding as proof of previous ownership. A recycled
-        // account with the same username cannot be deleted by a later retry.
+        // Record a signed termination only after verifying remote absence.
+        thxHestiaMarkTerminated($ctx,$binding);
     });
 }
 
