@@ -539,7 +539,7 @@ function thxHestiaPanelLink(#[\SensitiveParameter] array $params): string
 
 function hestia_ClientArea(#[\SensitiveParameter] array $params): string { return thxHestiaPanelLink($params); }
 function hestia_AdminLink(#[\SensitiveParameter] array $params): string { return thxHestiaPanelLink($params); }
-function hestia_LoginLink(#[\SensitiveParameter] array $params): void { echo thxHestiaPanelLink($params); }
+function hestia_LoginLink(#[\SensitiveParameter] array $params): string { return thxHestiaPanelLink($params); }
 
 // Intentionally inert during pilot. The WHMCS daily cron must not sweep or
 // overwrite unrelated hosting usage/billing before mapping is validated.
