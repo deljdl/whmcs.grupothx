@@ -344,17 +344,26 @@ function thxHestiaClientRender(int $id): string
         if(!$||!$.fn||typeof $.fn.tab!=="function"||!domainPane)return;
         var container=domainPane.parentElement;
         if(!container||!container.classList.contains("product-details-tab-container"))return;
-        var navRow=container.previousElementSibling,nav=navRow&&navRow.querySelector(".nav-tabs");
-        if(!nav||!nav.querySelector('a[href="#domain"]'))return;
+        var nav=null,navRow=container.previousElementSibling;
+        // Six wraps the navigation in a row; Twenty-One/Nexus uses an
+        // adjacent UL with a responsive-tabs connector between it and panes.
+        for(var i=0;navRow&&i<5;i++,navRow=navRow.previousElementSibling){
+          var candidate=navRow.matches(".nav-tabs")?navRow:navRow.querySelector(".nav-tabs");
+          if(candidate&&candidate.querySelector('a[href="#domain"]')){nav=candidate;break;}
+        }
+        if(!nav)return;
         var header=root.querySelector(".thx-top"),panel=header&&header.querySelector(".thx-panel-link");
         if(!panel)return;
         var config=[["mail","E-mail","far fa-envelope"],["ftp","FTP","fas fa-folder-open"],["db","Bancos de dados","fas fa-database"]];
         if(config.some(function(item){return document.getElementById("thx-resource-"+item[0]);}))return;
         nativeTabs={};
-        var last=nav.querySelector('a[href="#domain"]').closest("li");
+        var domainLink=nav.querySelector('a[href="#domain"]'),last=domainLink.closest("li");
+        var liClasses=Array.from(last.classList).filter(function(c){return !["active","show","disabled"].includes(c);}).join(" ");
+        var aClasses=Array.from(domainLink.classList).filter(function(c){return !["active","show","disabled"].includes(c);}).join(" ");
         config.forEach(function(item){
           var name=item[0],id="thx-resource-"+name;
           var li=document.createElement("li"),a=document.createElement("a"),icon=document.createElement("i");
+          li.className=liClasses;a.className=aClasses;
           a.href="#"+id;a.setAttribute("data-toggle","tab");a.setAttribute("role","tab");a.setAttribute("aria-controls",id);
           icon.className=item[2]+" fa-fw";icon.setAttribute("aria-hidden","true");
           a.append(icon,document.createTextNode(" "+item[1]));li.append(a);last.after(li);last=li;
@@ -370,6 +379,8 @@ function thxHestiaClientRender(int $id): string
         // Re-selecting any resource tab preserves the form state and CSRF.
       }
       if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",installNativeTabs,{once:true});else installNativeTabs();
+      if(document.readyState!=="complete")window.addEventListener("load",installNativeTabs,{once:true});
+      setTimeout(installNativeTabs,500);
       root.addEventListener("click",function(e){
         var cp=e.target.closest("[data-thx-copy]"),clear=e.target.closest("[data-thx-clear]");
         if(clear){clearCredentials();return;}
