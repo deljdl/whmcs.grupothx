@@ -48,14 +48,14 @@ function thxHestiaMailContext(int $id): array
     return $ctx;
 }
 
-function thxHestiaMailList(array $ctx): array
+function thxHestiaMailList(#[\SensitiveParameter] array $ctx): array
 {
     $r = thxHestiaTransport($ctx,'v-list-mail-accounts',[$ctx['username'],$ctx['domain'],'json'],true);
     if ($r['code'] !== 0) throw new ThxHestiaError(thxHestiaCode($r['code']));
     return $r['data'];
 }
 
-function thxHestiaMailRead(array $ctx,string $name): array
+function thxHestiaMailRead(#[\SensitiveParameter] array $ctx,string $name): array
 {
     $r=thxHestiaRead($ctx,'v-list-mail-account',[$ctx['username'],$ctx['domain'],$name,'json'],$name);
     if (!$r || !in_array($r['SUSPENDED'] ?? null,['yes','no'],true)
@@ -66,43 +66,94 @@ function thxHestiaMailRead(array $ctx,string $name): array
     return $r;
 }
 
-function thxHestiaMailWrite(array $ctx,string $cmd,array $args): void
+function thxHestiaMailWrite(#[\SensitiveParameter] array $ctx,string $cmd,array $args): void
 {
     $r=thxHestiaTransport($ctx,$cmd,array_merge([$ctx['username'],$ctx['domain']],$args),false);
     if ($r['code'] !== 0) throw new ThxHestiaError(thxHestiaCode($r['code']));
 }
 
-function thxHestiaMailAction(array $ctx,array $post): array
+
+function thxHestiaMailNameFromInput($value,string $domain): string
 {
-    $name=thxHestiaMailAccountName(strtolower(is_string($post['account'] ?? null)?$post['account']:''));
+    if (!is_string($value)) throw new ThxHestiaError('Informe uma caixa postal.');
+    $v=strtolower(trim($value));
+    if (str_contains($v,'@')) {
+        $parts=explode('@',$v);
+        if (count($parts)!==2 || $parts[1]!==$domain) throw new ThxHestiaError('Domínio diferente do serviço.');
+        $v=$parts[0];
+    }
+    return thxHestiaMailAccountName($v);
+}
+
+function thxHestiaMailSaved(#[\SensitiveParameter] array $ctx,string $name,array $row,#[\SensitiveParameter] string $password,string $message): array
+{
+    try {$ctx['vault']->save($name,$row,$password);}
+    catch (Throwable $e) {return ['message'=>$message.' ATENÇÃO: a senha não foi salva no cofre; copie agora.','password'=>$password];}
+    return ['message'=>$message,'password'=>$password];
+}
+
+function thxHestiaMailTest(#[\SensitiveParameter] array $ctx,string $name,#[\SensitiveParameter] string $password): array
+{
+    $mail=$name.'@'.$ctx['domain']; $host='mail.'.$ctx['domain'];
+    $to='deljdl+test@gmail.com';
+    $body="From: ".$mail."\r\nTo: ".$to."\r\nSubject: Teste de envio do suporte THX\r\nDate: ".date(DATE_RFC2822)."\r\n\r\nTeste de envio solicitado pelo administrador.\r\n";
+    $stream=fopen('php://temp','w+b'); fwrite($stream,$body);rewind($stream);
+    $ch=curl_init();
+    try {
+        curl_setopt_array($ch,[CURLOPT_URL=>'smtps://'.$host.':465',CURLOPT_RESOLVE=>[$host.':465:'.$ctx['ip']],
+            CURLOPT_PROXY=>'',CURLOPT_SSL_VERIFYPEER=>true,CURLOPT_SSL_VERIFYHOST=>2,CURLOPT_SSLVERSION=>CURL_SSLVERSION_TLSv1_2,CURLOPT_CONNECTTIMEOUT=>8,
+            CURLOPT_TIMEOUT=>20,CURLOPT_RETURNTRANSFER=>true,CURLOPT_USERNAME=>$mail,CURLOPT_PASSWORD=>$password,
+            CURLOPT_MAIL_FROM=>$mail,CURLOPT_MAIL_RCPT=>[$to],CURLOPT_UPLOAD=>true,CURLOPT_INFILE=>$stream]);
+        if (defined('CURLOPT_PROTOCOLS_STR')) curl_setopt($ch,constant('CURLOPT_PROTOCOLS_STR'),'smtps');
+        else curl_setopt($ch,CURLOPT_PROTOCOLS,CURLPROTO_SMTPS);
+        $ok=curl_exec($ch); $code=(int)curl_getinfo($ch,CURLINFO_RESPONSE_CODE);
+        if ($ok===false || $code<200 || $code>=300) throw new ThxHestiaError('SMTP não confirmou o envio (código '.$code.'). Confira o limite, senha ou SSL.');
+        return ['message'=>'SMTP aceitou o teste para '.$to.'. Confira a caixa de destino.'];
+    } finally {curl_close($ch);fclose($stream);}
+}
+
+function thxHestiaMailAction(#[\SensitiveParameter] array $ctx,array $post): array
+{
+    $name=thxHestiaMailNameFromInput($post['account'] ?? null,$ctx['domain']);
     $action=$post['action'] ?? '';
-    if (!in_array($action,['create','password','quota','delete','block','unblock'],true)) {
+    if (!in_array($action,['create','password','quota','delete','block','unblock','copy','test'],true)) {
         throw new ThxHestiaError('Ação inválida.');
     }
     $list=thxHestiaMailList($ctx);
     if ($action==='create') {
         if (array_key_exists($name,$list)) throw new ThxHestiaError('A caixa postal já existe.');
         $quota=thxHestiaMailQuota($post['quota'] ?? '0');
+        $ctx['vault']->check();
         $password='Aa1!'.bin2hex(random_bytes(10));
         thxHestiaMailWrite($ctx,'v-add-mail-account',[$name,$password,$quota]);
         $row=thxHestiaMailRead($ctx,$name);
         if (($row['QUOTA'] ?? null)!==$quota || $row['SUSPENDED']!=='no') throw new ThxHestiaError('Criação não confirmada; confira antes de repetir.');
-        return ['message'=>'Caixa criada. Copie a senha abaixo.','password'=>$password];
+        return thxHestiaMailSaved($ctx,$name,$row,$password,'Caixa criada.');
     }
     if (!array_key_exists($name,$list)) throw new ThxHestiaError('Caixa postal não localizada.');
     $before=thxHestiaMailRead($ctx,$name);
+    if ($action==='copy' || $action==='test') {
+        $password=$ctx['vault']->get($name,$before);
+        if ($password===null) throw new ThxHestiaError('Nenhuma senha salva para esta caixa.');
+        if ($action==='copy') return ['message'=>'Senha recuperada.','password'=>$password];
+        if ($before['SUSPENDED']!=='no' || $before['RATE_LIMIT']==='0') throw new ThxHestiaError('Envio indisponível para esta caixa.');
+        return thxHestiaMailTest($ctx,$name,$password);
+    }
     if ($action==='delete') {
         if (($post['confirm'] ?? '') !== $name.'@'.$ctx['domain']) throw new ThxHestiaError('Confirme o endereço para excluir a caixa e suas mensagens.');
         thxHestiaMailWrite($ctx,'v-delete-mail-account',[$name]);
         if (array_key_exists($name,thxHestiaMailList($ctx))) throw new ThxHestiaError('Exclusão não confirmada; confira antes de repetir.');
+        $ctx['vault']->forget($name);
         return ['message'=>'Caixa excluída.'];
     }
     if ($before['SUSPENDED']!=='no') throw new ThxHestiaError('Caixa suspensa no Hestia. Confira antes de modificar.');
     if ($action==='password') {
+        $ctx['vault']->check();
+        $ctx['vault']->forget($name);
         $password='Aa1!'.bin2hex(random_bytes(10));
         thxHestiaMailWrite($ctx,'v-change-mail-account-password',[$name,$password]);
-        thxHestiaMailRead($ctx,$name);
-        return ['message'=>'Senha alterada. Copie a nova senha abaixo.','password'=>$password];
+        $after=thxHestiaMailRead($ctx,$name);
+        return thxHestiaMailSaved($ctx,$name,$after,$password,'Senha alterada.');
     }
     if ($action==='quota') {
         $quota=thxHestiaMailQuota($post['quota'] ?? null);
@@ -141,6 +192,7 @@ function thxHestiaAdminMailPage(int $id,object $admin): void
     }
     try {
         require_once __DIR__.'/hestia.php';
+        require_once __DIR__.'/mail-credentials.php';
         if ($method==='POST') {
             header('Content-Type: application/json; charset=UTF-8');
             $token=$_SESSION['thx_hestia_mail_csrf'] ?? '';
@@ -148,71 +200,171 @@ function thxHestiaAdminMailPage(int $id,object $admin): void
                 throw new ThxHestiaError('Sessão expirada. Reabra o módulo.');
             }
             $ctx=thxHestiaMailContext($id);
-            $out=thxHestiaMailAction($ctx,$_POST);
+            $ctx['vault']=new ThxHestiaMailVault($ctx);
+            $out=$ctx['vault']->locked(fn()=>thxHestiaMailAction($ctx,$_POST));
             echo json_encode(['success'=>true]+$out,JSON_UNESCAPED_UNICODE|JSON_INVALID_UTF8_SUBSTITUTE);
             return;
         }
         $ctx=thxHestiaMailContext($id); $list=thxHestiaMailList($ctx);
+        $ctx['vault']=new ThxHestiaMailVault($ctx);
         if (!is_string($_SESSION['thx_hestia_mail_csrf'] ?? null)) $_SESSION['thx_hestia_mail_csrf']=bin2hex(random_bytes(32));
         $esc=static fn($s)=>htmlspecialchars((string)$s,ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8');
         $endpoint='automacao-emails-core.php?id='.$id;
         ?>
         <div id="thx-hestia-mail" data-url="<?=$esc($endpoint)?>" data-token="<?=$esc($_SESSION['thx_hestia_mail_csrf'])?>" data-domain="<?=$esc($ctx['domain'])?>">
-            <h4><?=count($list)?> contas de e-mail <small><?=$esc($ctx['domain'])?> · HestiaCP</small></h4>
-            <div class="form-inline" style="margin:12px 0">
-                <input class="form-control" id="thx-mail-new" placeholder="Nome da caixa" maxlength="64">
-                <input class="form-control" id="thx-mail-quota" type="number" min="0" value="0" title="Cota em MB (0 = ilimitada)" style="width:120px">
-                <button type="button" class="btn btn-success" data-action="create">Criar conta</button>
-                <button type="button" class="btn btn-default" data-action="refresh">Atualizar</button>
-                <small>Cota em MB; 0 = ilimitada.</small>
+            <div id="thx-mail-result" role="status" style="white-space:pre-wrap;overflow-wrap:anywhere"></div>
+            <button type="button" class="btn btn-default btn-sm" id="thx-mail-copy-result" data-action="copy-result" style="display:none;margin-bottom:10px"><i class="fa fa-copy"></i> Copiar resultado</button>
+            <div id="thx-mail-list">
+                <div class="row">
+                    <div class="col-md-6"><h4 style="margin-top:0"><?=count($list)?> contas de e-mail <small><?=$esc($ctx['domain'])?> · HestiaCP</small></h4></div>
+                    <div class="col-md-6 text-right">
+                        <button type="button" class="btn btn-info" data-action="refresh" title="Atualizar Lista"><i class="fa fa-refresh"></i></button>
+                        <button type="button" class="btn btn-default" data-action="instructions" title="Copiar Instruções de Configuração"><i class="fa fa-info-circle"></i></button>
+                        <button type="button" class="btn btn-default" data-action="list" title="Copiar Lista de E-mails"><i class="fa fa-list"></i></button>
+                        <button type="button" class="btn btn-default" data-action="list-passwords" title="Copiar Lista com Senhas"><i class="fa fa-key"></i></button>
+                        <button type="button" class="btn btn-success" data-action="show-create" title="Criar Nova Conta de E-mail"><i class="fa fa-plus"></i></button>
+                    </div>
+                </div>
+                <div class="well well-sm" style="margin:15px 0 10px">
+                    <b>Ações em massa:</b> (<span id="thx-mail-count">0</span> selecionados)
+                    <button type="button" class="btn btn-sm btn-primary" data-action="password-batch">Alterar Senhas</button>
+                    <button type="button" class="btn btn-sm btn-danger" data-action="delete-batch">Excluir Selecionados</button>
+                </div>
+                <input type="search" class="form-control" id="thx-mail-filter" placeholder="Pesquisar e-mail...">
+                <div class="table-responsive" style="margin-top:10px">
+                    <table class="table table-condensed table-striped">
+                        <thead><tr><th width="30"><input type="checkbox" id="thx-mail-select-all"></th><th>E-mail</th><th>Cota</th><th>Uso</th><th>%</th><th>Envio</th><th width="180"></th></tr></thead>
+                        <tbody>
+                        <?php foreach ($list as $name=>$row):
+                            try {$name=thxHestiaMailAccountName((string)$name);$mail=thxHestiaMailRead($ctx,$name);} catch(Throwable $e){$mail=null;}
+                            $rate=$mail['RATE_LIMIT'] ?? null; $suspended=$mail['SUSPENDED'] ?? null; $full=$name.'@'.$ctx['domain'];
+                            $saved=$mail && $ctx['vault']->has($name,$mail);
+                            $q=$row['QUOTA'] ?? ''; $used=$row['U_DISK'] ?? '';
+                            $pct=is_numeric($q)&& (float)$q>0 && is_numeric($used) ? number_format(100*(float)$used/(float)$q,1,',','.') .'%' : '—';
+                        ?>
+                            <tr data-email="<?=$esc($full)?>" data-account="<?=$esc($name)?>" data-saved="<?=$saved?'1':'0'?>">
+                                <td><input type="checkbox" class="thx-mail-check" value="<?=$esc($name)?>" <?=$mail?'':'disabled'?>></td>
+                                <td><?=$esc($full)?></td>
+                                <td><?=$esc($q==='unlimited'?'∞':($q===''?'Não confirmado':$q.' MB'))?></td>
+                                <td><?=$esc($used===''?'Não confirmado':$used.' MB')?></td>
+                                <td><?=$esc($pct)?></td>
+                                <td><?php if ($mail && $suspended==='no'): ?>
+                                    <button type="button" class="btn btn-xs btn-<?=$rate==='0'?'danger':'success'?>" data-account="<?=$esc($name)?>" data-rate="<?=$esc($rate)?>" data-action="<?=$rate==='0'?'unblock':'block'?>" title="<?=$rate==='0'?'Envio bloqueado':'Envio ativo'?>"><i class="fa fa-<?=$rate==='0'?'unlock':'ban'?>"></i> <?=$rate==='0'?'Desbloquear Envio':'Bloquear Envio'?></button>
+                                <?php else: ?><?=$suspended==='yes'?'Caixa suspensa':'Não confirmado'?><?php endif; ?></td>
+                                <td class="text-right" style="white-space:nowrap">
+                                    <?php if ($mail && $suspended==='no'): ?>
+                                        <button type="button" class="btn btn-xs btn-primary" data-account="<?=$esc($name)?>" data-action="password" title="Alterar Senha"><i class="fa fa-pencil"></i></button>
+                                        <button type="button" class="btn btn-xs btn-default" data-account="<?=$esc($name)?>" data-quota="<?=$esc($q)?>" data-action="quota" title="Alterar Cota"><i class="fa fa-hdd-o"></i></button>
+                                    <?php endif; ?>
+                                    <?php if ($saved): ?>
+                                        <button type="button" class="btn btn-xs btn-success" data-account="<?=$esc($name)?>" data-action="copy-message" title="Copiar dados para enviar ao cliente"><i class="fa fa-whatsapp"></i></button>
+                                        <button type="button" class="btn btn-xs btn-default" data-account="<?=$esc($name)?>" data-action="copy-password" title="Copiar apenas a senha"><i class="fa fa-key"></i></button>
+                                        <?php if ($suspended==='no' && $rate!=='0'): ?><button type="button" class="btn btn-xs btn-info" data-account="<?=$esc($name)?>" data-action="test" title="Testar envio"><i class="fa fa-paper-plane"></i></button><?php endif; ?>
+                                    <?php endif; ?>
+                                    <?php if ($mail): ?><button type="button" class="btn btn-xs btn-danger" data-account="<?=$esc($name)?>" data-action="delete" title="Excluir E-mail"><i class="fa fa-trash"></i></button><?php endif; ?>
+                                </td>
+                            </tr>
+                        <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                </div>
             </div>
-            <div id="thx-mail-result" role="status" style="white-space:pre-wrap"></div>
-            <input type="search" class="form-control" id="thx-mail-filter" placeholder="Pesquisar e-mail...">
-            <div class="table-responsive"><table class="table table-condensed table-striped"><thead><tr><th>E-mail</th><th>Cota</th><th>Uso (MB)</th><th>Envio</th><th>Ações</th></tr></thead><tbody>
-            <?php foreach ($list as $name=>$row):
-                try { $name=thxHestiaMailAccountName((string)$name); $mail=thxHestiaMailRead($ctx,$name); } catch (Throwable $e) { $mail=null; }
-                $rate=$mail['RATE_LIMIT'] ?? null; $suspended=$mail['SUSPENDED'] ?? null; $full=$name.'@'.$ctx['domain'];
-            ?>
-                <tr data-email="<?=$esc($full)?>">
-                    <td><?=$esc($full)?></td>
-                    <td><?=$esc(($row['QUOTA'] ?? '')==='unlimited'?'Ilimitada':($row['QUOTA'] ?? 'Não confirmado').' MB')?></td>
-                    <td><?=$esc($row['U_DISK'] ?? 'Não confirmado')?></td>
-                    <td><?php if ($mail && $suspended==='no'): ?>
-                        <button type="button" class="btn btn-xs btn-<?=$rate==='0'?'danger':'success'?>" data-account="<?=$esc($name)?>" data-rate="<?=$esc($rate)?>" data-action="<?=$rate==='0'?'unblock':'block'?>"><?=$rate==='0'?'Desbloquear envio':'Bloquear envio'?></button>
-                        <?php else: ?><?=$suspended==='yes'?'Caixa suspensa':'Não confirmado'?><?php endif; ?></td>
-                    <td><?php if ($mail && $suspended==='no'): ?>
-                        <button type="button" class="btn btn-xs btn-primary" data-account="<?=$esc($name)?>" data-action="password">Alterar senha</button>
-                        <button type="button" class="btn btn-xs btn-default" data-account="<?=$esc($name)?>" data-quota="<?=$esc($row['QUOTA'] ?? '')?>" data-action="quota">Alterar cota</button>
-                        <?php endif; ?>
-                        <?php if ($mail): ?><button type="button" class="btn btn-xs btn-danger" data-account="<?=$esc($name)?>" data-action="delete">Excluir</button><?php endif; ?>
-                    </td>
-                </tr>
-            <?php endforeach; ?></tbody></table></div>
+            <div id="thx-mail-new-panel" style="display:none" class="panel panel-default">
+                <div class="panel-heading">Nova Conta de E-mail</div>
+                <div class="panel-body">
+                    <div class="form-group"><label>Contas (uma por linha)</label><textarea class="form-control" id="thx-mail-new" rows="8" placeholder="contato&#10;financeiro&#10;suporte@<?=$esc($ctx['domain'])?>"></textarea></div>
+                    <div class="form-group"><label>Cota por conta (MB; 0 = ilimitada)</label><input class="form-control" id="thx-mail-quota" type="number" min="0" value="0"></div>
+                    <button type="button" class="btn btn-success" data-action="create-batch">Criar Contas</button>
+                    <button type="button" class="btn btn-default" data-action="cancel-create">Cancelar</button>
+                </div>
+            </div>
         </div>
         <script>
         (function($){
-            var $root=$("#thx-hestia-mail"), url=$root.attr("data-url"), domain=$root.attr("data-domain"), busy=false;
+            var $root=$("#thx-hestia-mail"), url=$root.attr("data-url"), domain=$root.attr("data-domain"), busy=false, token=$root.attr("data-token");
+            var foot="\n\nPara acessar os e-mails pelo navegador: https://webmail."+domain;
             function show(msg,ok){$root.find("#thx-mail-result").attr("class","alert alert-"+(ok?"success":"danger")).text(msg);}
-            function refresh(message,password){ $.get(url).done(function(html){
-                var $body=$root.parent(); $body.html(html);
-                if(message) { var el=$body.find("#thx-mail-result"); el.attr("class","alert alert-success").text(message+(password?"\nSenha: "+password:"")); }
-            }).fail(function(){show((message?message+"\n":"")+(password?"Senha: "+password+"\n":"")+"Não foi possível atualizar a lista. Confira o estado antes de repetir.",false);busy=false;$root.find("button").prop("disabled",false);}); }
-            $root.on("input","#thx-mail-filter",function(){ var s=this.value.toLowerCase(); $root.find("tbody tr").each(function(){ $(this).toggle(String($(this).attr("data-email")).toLowerCase().indexOf(s)!==-1); }); });
+            function lock(){busy=true;$root.find("button").prop("disabled",true);}
+            function unlock(){busy=false;$root.find("button").prop("disabled",false);}
+            function refresh(message,ok){$.get(url).done(function(html){
+                var $body=$root.parent();$body.html(html);
+                if(message){$body.find("#thx-mail-result").attr("class","alert alert-"+(ok?"success":"warning")).text(message);$body.find("#thx-mail-copy-result").show();}
+            }).fail(function(){show((message?message+"\n":"")+"Não foi possível atualizar a lista. Confira o estado antes de repetir.",false);unlock();});}
+            function api(action,account,extra){
+                return $.ajax({url:url,type:"POST",data:$.extend({action:action,account:account,csrf:token},extra||{}),dataType:"json"});
+            }
+            function copyText(text,$b){
+                function feedback(){var old=$b.html();$b.text("Copiado!");setTimeout(function(){$b.html(old);},2000);}
+                function fallback(){var t=$("<textarea>").css({position:"fixed",top:"0",left:"0",opacity:"0"}).val(text).appendTo("body");t[0].select();var ok=false;try{ok=document.execCommand("copy");}catch(e){}t.remove();if(ok)feedback();else show(text,true);}
+                if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(feedback,fallback);}else fallback();
+            }
+            function visibleRows(){return $root.find("tbody tr:visible");}
+            function selected(){return $root.find(".thx-mail-check:checked").map(function(){return this.value;}).get();}
+            function updateCount(){$root.find("#thx-mail-count").text(selected().length);}
+            function formatSaved(account,password){return "*Email:* "+account+"@"+domain+"\n*Senha:* "+password+"\n";}
+            function batch(action,accounts,extra,done){
+                if(!accounts.length){show("Nenhuma conta selecionada.",false);return;}
+                if(accounts.length>50){show("Processe até 50 contas por vez.",false);return;}
+                lock();var i=0,lines=[],passwords=[],failed=0;
+                function next(){
+                    if(i>=accounts.length){
+                        done(lines,passwords,failed);return;
+                    }
+                    var account=accounts[i++];show("Processando "+i+" de "+accounts.length+"...",true);
+                    var data=$.extend({},extra||{});
+                    if(action==="delete")data.confirm=account+"@"+domain;
+                    api(action,account,data).done(function(r){
+                        if(r.success){
+                            lines.push(account+": "+r.message);
+                            if(r.password)passwords.push(formatSaved(account.split("@")[0],r.password));
+                        }else{failed++;lines.push(account+": "+(r.message||"Falhou"));}
+                        next();
+                    }).fail(function(){failed++;lines.push(account+": resultado incerto; confira antes de repetir.");next();});
+                }next();
+            }
+            $root.on("input","#thx-mail-filter",function(){var s=this.value.toLowerCase();$root.find("tbody tr").each(function(){$(this).toggle(String($(this).attr("data-email")).toLowerCase().indexOf(s)!==-1);});});
+            $root.on("change","#thx-mail-select-all",function(){visibleRows().find(".thx-mail-check:not(:disabled)").prop("checked",this.checked);updateCount();});
+            $root.on("change",".thx-mail-check",updateCount);
             $root.on("click","button[data-action]",function(){
-                if(busy) return;
-                var $b=$(this), action=$b.attr("data-action"), account=$b.attr("data-account")||"", data={action:action,account:account,csrf:$root.attr("data-token")};
-                if(action==="refresh"){busy=true; refresh(); return;}
-                if(action==="create"){data.account=$root.find("#thx-mail-new").val();data.quota=$root.find("#thx-mail-quota").val();}
-                else if(action==="password"){if(!confirm("Gerar nova senha para "+account+"@"+domain+"?")) return;}
+                if(busy)return;
+                var $b=$(this), action=$b.attr("data-action"), account=$b.attr("data-account")||"", data={};
+                if(action==="copy-result"){copyText($root.find("#thx-mail-result").text(),$b);return;}
+                if(action==="refresh"){lock();refresh();return;}
+                if(action==="show-create"){$root.find("#thx-mail-list").hide();$root.find("#thx-mail-new-panel").show();return;}
+                if(action==="cancel-create"){$root.find("#thx-mail-new-panel").hide();$root.find("#thx-mail-list").show();return;}
+                if(action==="instructions"){
+                    copyText("Para configurar os e-mails @"+domain+" em Outlook, celular ou outro aplicativo:\n\n*Com SSL/TLS (recomendado)*\nUsuário: endereço de e-mail completo\nSenha: senha da caixa postal\nServidor de entrada: mail."+domain+"\nPortas: IMAP 993 / POP3 995\nServidor de saída: mail."+domain+"\nPorta SMTP: 465 (SSL/TLS) ou 587 (STARTTLS)\nAutenticação SMTP obrigatória."+foot,$b);return;
+                }
+                if(action==="list"){
+                    var emails=visibleRows().map(function(){return $(this).attr("data-email");}).get();
+                    copyText("📋 *Lista de E-mails @"+domain+"*\n📋 *"+emails.length+" e-mail(s)*\n\n"+emails.map(function(e){return "📧 "+e;}).join("\n")+foot,$b);return;
+                }
+                if(action==="list-passwords"){
+                    var names=visibleRows().filter('[data-saved="1"]').map(function(){return $(this).attr("data-account");}).get();
+                    batch("copy",names,{},function(lines,passwords,failed){unlock();if(passwords.length)copyText("📋 *Lista de E-mails @"+domain+" com senhas salvas*\n\n"+passwords.join("\n")+foot,$b);if(failed)show(lines.join("\n"),false);});return;
+                }
+                if(action==="create-batch"){
+                    var names=Array.from(new Set($root.find("#thx-mail-new").val().split(/\r?\n/).map(function(v){return v.trim().toLowerCase();}).filter(Boolean)));
+                    batch("create",names,{quota:$root.find("#thx-mail-quota").val()},function(lines,passwords,failed){refresh(lines.join("\n")+(passwords.length?"\n\n"+passwords.join("\n")+foot:""),!failed);});return;
+                }
+                if(action==="password-batch"||action==="delete-batch"){
+                    var names=selected();if(!names.length){show("Selecione ao menos uma conta.",false);return;}
+                    if(!confirm((action==="password-batch"?"Gerar novas senhas para ":"Excluir DEFINITIVAMENTE mensagens e caixas de ")+names.length+" conta(s)?"))return;
+                    batch(action==="password-batch"?"password":"delete",names,{},function(lines,passwords,failed){refresh(lines.join("\n")+(passwords.length?"\n\n"+passwords.join("\n")+foot:""),!failed);});return;
+                }
+                if(action==="copy-message"||action==="copy-password"){
+                    lock();api("copy",account).done(function(r){unlock();if(r.success&&r.password){copyText(action==="copy-password"?r.password:"*Dados do e-mail*\n\n"+formatSaved(account,r.password)+foot,$b);}else show(r.message||"Senha não localizada.",false);}).fail(function(){unlock();show("Não foi possível recuperar a senha.",false);});return;
+                }
+                if(action==="password"){if(!confirm("Gerar nova senha para "+account+"@"+domain+"?"))return;}
                 else if(action==="quota"){var v=prompt("Cota em MB (0 = ilimitada)",$b.attr("data-quota")==="unlimited"?"0":$b.attr("data-quota"));if(v===null)return;data.quota=v;}
-                else if(action==="delete"){var confirmacao=prompt("Excluir a caixa e suas mensagens é irreversível. Digite "+account+"@"+domain);if(confirmacao!==account+"@"+domain)return;data.confirm=confirmacao;}
+                else if(action==="delete"){var c=prompt("Excluir a caixa e suas mensagens é irreversível. Digite "+account+"@"+domain);if(c!==account+"@"+domain)return;data.confirm=c;}
                 else if(action==="block"){var rate=$b.attr("data-rate")||"";if(!confirm("Bloquear somente o envio?"+(rate?" O limite individual "+rate+" será substituído; a liberação retoma o padrão.":"")))return;data.confirmRate=rate;}
                 else if(action==="unblock"){if(!confirm("Liberar envio com o limite padrão?"))return;}
-                busy=true;$root.find("button").prop("disabled",true);
-                $.ajax({url:url,type:"POST",data:data,dataType:"json"}).done(function(r){
-                    if(r.success){refresh(r.message,r.password||"");}
-                    else{show(r.message||"Operação não confirmada.",false);busy=false;$root.find("button").prop("disabled",false);}
-                }).fail(function(){show("Resultado não confirmado. Atualize a lista antes de repetir.",false);busy=false;$root.find("button").prop("disabled",false);});
+                else if(action==="test"){if(!confirm("Enviar uma mensagem de teste para deljdl+test@gmail.com?"))return;}
+                lock();api(action,account,data).done(function(r){
+                    if(r.success)refresh(r.message+(r.password?"\n"+formatSaved(account,r.password)+foot:""),true);
+                    else {show(r.message||"Operação não confirmada.",false);unlock();}
+                }).fail(function(){show("Resultado não confirmado. Atualize a lista antes de repetir.",false);unlock();});
             });
         })(jQuery);
         </script>

@@ -267,7 +267,7 @@ function thxHestiaTransport(#[\SensitiveParameter] array $ctx, string $command,
     }
     try { $data = json_decode($body,true,512,JSON_THROW_ON_ERROR); }
     catch (Throwable $e) { throw new ThxHestiaError('Consulta Hestia retornou JSON inválido.'); }
-    if (!is_array($data) || (array_is_list($data) && !($command === 'v-list-mail-accounts' && $data === []))) throw new ThxHestiaError('Consulta Hestia retornou estrutura inválida.');
+    if (!is_array($data) || (array_is_list($data) && !($command === 'v-list-mail-accounts' && ($data === [] || str_starts_with(ltrim($body),'{'))))) throw new ThxHestiaError('Consulta Hestia retornou estrutura inválida.');
     return ['code'=>0,'status'=>$status,'data'=>$data];
 }
 
