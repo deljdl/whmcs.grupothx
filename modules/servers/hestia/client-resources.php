@@ -199,8 +199,13 @@ function thxHestiaClientRender(int $id): string
     .thx-hosting-panel-access {text-align:center;margin:12px 0 0}
     .thx-hosting-panel-access .thx-panel-link {display:flex;align-items:center;flex-direction:column;gap:6px}
     .thx-hosting-panel-access .thx-muted {font-size:12px;opacity:.8}
-    #thx-hestia-client .thx-mail-config {border-top:1px solid rgba(128,128,128,.25);padding-top:12px;margin-top:16px}
-    #thx-hestia-client .thx-mail-config summary {cursor:pointer;font-weight:600;font-size:13px;list-style:revert;text-align:left}
+    #thx-hestia-client .thx-head-actions {display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}
+    #thx-hestia-client .thx-card-head {flex-wrap:wrap}
+    #thx-hestia-client .thx-mail-config {position:fixed;inset:0;margin:auto;width:min(620px,calc(100% - 28px));max-height:calc(100% - 28px);overflow:auto;border:1px solid #bbb;border-radius:8px;background:#fff;color:#222;padding:20px;text-align:left;box-shadow:0 12px 48px rgba(0,0,0,.25);z-index:9999}
+    #thx-hestia-client .thx-mail-config:not([open]) {display:none}
+    #thx-hestia-client .thx-mail-config::backdrop {background:rgba(0,0,0,.45)}
+    #thx-hestia-client .thx-dialog-head {display:flex;align-items:center;justify-content:space-between;gap:12px}
+    #thx-hestia-client .thx-dialog-head button {font-size:18px;padding:3px 10px}
     #thx-hestia-client .thx-mail-settings {display:flex;gap:12px;flex-wrap:wrap;margin:12px 0}
     #thx-hestia-client .thx-mail-settings > div {flex:1 1 180px;padding:10px 12px;border:1px solid rgba(128,128,128,.25);border-radius:5px}
     #thx-hestia-client .thx-mail-settings strong {display:block;margin-bottom:3px}
@@ -220,7 +225,6 @@ function thxHestiaClientRender(int $id): string
         <div><h3>Gerenciar hospedagem</h3><p class="thx-muted"><?=$esc($ctx['domain'])?></p></div>
         <div class="thx-panel-link">
           <a href="<?=$esc($panelUrl)?>" class="btn btn-primary thx-button" target="_blank" rel="noopener noreferrer" title="Acessar o painel de controle"><i class="fas fa-sign-in-alt" aria-hidden="true"></i> Painel de controle</a>
-          <small class="thx-muted">Atenção: alterações no painel podem afetar o funcionamento da hospedagem. Faça apenas o que conhece.</small>
         </div>
       </div>
       <div id="thx-client-result" role="status" aria-live="polite">
@@ -237,7 +241,7 @@ function thxHestiaClientRender(int $id): string
       <?php endif; ?>
       </div>
       <section class="thx-card" data-resource-tab="mail">
-        <div class="thx-card-head"><h4><i class="far fa-envelope" aria-hidden="true"></i> Contas de e-mail</h4><a class="btn btn-default thx-button" target="_blank" rel="noopener noreferrer" href="<?=$esc($webmailUrl)?>" title="Abrir o webmail"><i class="fas fa-external-link-alt" aria-hidden="true"></i> Webmail</a></div>
+        <div class="thx-card-head"><h4><i class="far fa-envelope" aria-hidden="true"></i> Contas de e-mail</h4><div class="thx-head-actions"><a class="btn btn-default thx-button" target="_blank" rel="noopener noreferrer" href="<?=$esc($webmailUrl)?>" title="Abrir o webmail"><i class="fas fa-external-link-alt" aria-hidden="true"></i> Webmail</a><button type="button" class="btn btn-default thx-button" data-thx-mail-config-open title="Ver as configurações para o Outlook">Como configurar o e-mail no Outlook</button></div></div>
         <div class="thx-card-body">
           <?php if($mailError): ?><p class="text-danger"><?=$esc($mailError)?></p><?php else: ?>
           <div class="thx-table-wrap"><table>
@@ -245,7 +249,6 @@ function thxHestiaClientRender(int $id): string
           <tbody><?php if(!$mail): ?><tr><td colspan="3" class="thx-muted">Nenhuma conta criada.</td></tr><?php endif;?>
           <?php foreach($mail as $name=>$m): $address=$name.'@'.$ctx['domain']; ?>
           <tr><td><?=$esc($address)?></td><td><?=$esc($m['used'])?></td><td><div class="thx-actions">
-          <a class="btn btn-default thx-button" target="_blank" rel="noopener noreferrer" href="<?=$esc($webmailUrl)?>" title="Abrir webmail de <?=$esc($address)?>"><i class="fas fa-external-link-alt" aria-hidden="true"></i> Webmail</a>
           <?php if($m['protected']): ?><span class="thx-muted">Restrita pelo suporte</span><?php else: ?>
           <?=$form('mail_password',['account'=>$name])?><button type="submit" class="btn btn-default thx-button" data-confirm="Alterar a senha desta caixa?" title="Gerar nova senha de e-mail">Nova senha</button></form>
           <?=$form('mail_delete',['account'=>$name])?><button type="submit" class="btn btn-danger thx-button" data-confirm="Excluir esta caixa e todas as mensagens?" data-confirm-value="<?=$esc($address)?>" title="Excluir conta de e-mail">Excluir</button></form>
@@ -255,15 +258,14 @@ function thxHestiaClientRender(int $id): string
             <label for="thx-mail-name">Nova conta de e-mail</label><div class="thx-input"><input id="thx-mail-name" class="form-control" required name="account" autocomplete="off" maxlength="64" placeholder="contato"><span>@<?=$esc($ctx['domain'])?></span></div>
           </div><button type="submit" class="btn btn-primary thx-button" title="Criar uma nova caixa de e-mail">Criar conta</button></div></form></div>
           <?php endif; ?>
-          <details class="thx-mail-config">
-            <summary title="Mostrar os dados para configurar Outlook e outros aplicativos">Como configurar o e-mail no Outlook</summary>
-            <p class="thx-muted">Adicione a conta manualmente no Outlook e selecione IMAP. Use o endereço de e-mail completo e a senha da própria caixa em ambos os servidores.</p>
+          <dialog id="thx-mail-config-dialog" class="thx-mail-config" aria-labelledby="thx-mail-config-title">
+            <div class="thx-dialog-head"><h4 id="thx-mail-config-title">Como configurar o e-mail no Outlook</h4><button type="button" class="btn btn-default thx-button" data-thx-mail-config-close aria-label="Fechar" title="Fechar">×</button></div>
             <div class="thx-mail-settings">
-              <div><strong>Entrada (IMAP)</strong>Servidor: mail.<?=$esc($ctx['domain'])?><br>Porta: 993<br>Criptografia: SSL/TLS</div>
-              <div><strong>Saída (SMTP)</strong>Servidor: mail.<?=$esc($ctx['domain'])?><br>Porta: 465<br>Criptografia: SSL/TLS<br>Autenticação obrigatória</div>
+              <div><strong>Saída (SMTP)</strong>Servidor: mail.<?=$esc($ctx['domain'])?><br>Usuário: seu endereço de e-mail completo<br>Porta: 465<br>Criptografia: SSL/TLS<br>Autenticação obrigatória</div>
+              <div><strong>Entrada (IMAP)</strong>Servidor: mail.<?=$esc($ctx['domain'])?><br>Usuário: seu endereço de e-mail completo<br>Porta: 993<br>Criptografia: SSL/TLS</div>
             </div>
-            <p class="thx-muted">Usuário: seu endereço completo, por exemplo contato@<?=$esc($ctx['domain'])?>. Utilize a senha do e-mail, não a da hospedagem.</p>
-          </details>
+            <button type="button" class="btn btn-default thx-button" data-thx-mail-config-close>Fechar</button>
+          </dialog>
         </div>
       </section>
       <section class="thx-card" data-resource-tab="ftp">
@@ -382,6 +384,9 @@ function thxHestiaClientRender(int $id): string
       if(document.readyState!=="complete")window.addEventListener("load",installNativeTabs,{once:true});
       setTimeout(installNativeTabs,500);
       root.addEventListener("click",function(e){
+        var configDialog=root.querySelector("#thx-mail-config-dialog"),openConfig=e.target.closest("[data-thx-mail-config-open]"),closeConfig=e.target.closest("[data-thx-mail-config-close]");
+        if(openConfig&&configDialog){if(typeof configDialog.showModal==="function"){if(!configDialog.open)configDialog.showModal();}else configDialog.setAttribute("open","");return;}
+        if(configDialog&&(closeConfig||e.target===configDialog)){if(typeof configDialog.close==="function")configDialog.close();else configDialog.removeAttribute("open");return;}
         var cp=e.target.closest("[data-thx-copy]"),clear=e.target.closest("[data-thx-clear]");
         if(clear){clearCredentials();return;}
         if(cp){
