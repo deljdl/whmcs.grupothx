@@ -63,7 +63,14 @@ function thxHestiaFtpAction(#[\SensitiveParameter] array $ctx, array $post): arr
         $path=$before[$name]['path'];
         $r=$action==='delete'?thxHestiaTransport($ctx,'v-thx-delete-web-domain-ftp',[$ctx['username'],$ctx['domain'],$name],false):thxHestiaTransport($ctx,'v-change-web-domain-ftp-password',[$ctx['username'],$ctx['domain'],$name,$password],false);
     }
-    if ($r['code']!==0) throw new ThxHestiaError(thxHestiaCode($r['code']));
+    if ($r['code']!==0) {
+        if($action==='delete'){
+            if($r['code']===9)throw new ThxHestiaError('Exclusão interrompida: configuração FTP não confirmou isolamento seguro. Os arquivos não devem ser removidos manualmente.');
+            if($r['code']===14)throw new ThxHestiaError('Não foi possível concluir a exclusão FTP com segurança. Feche conexões FTP e confira a lista antes de repetir.');
+            if($r['code']===10)throw new ThxHestiaError('Exclusão FTP indisponível. Verifique se o Monitor está atualizado.');
+        }
+        throw new ThxHestiaError(thxHestiaCode($r['code']));
+    }
     $after=thxHestiaFtpList($ctx);
     if ($action==='delete') {
         if(isset($after[$name]) || array_diff_key($before,[$name=>true])!==$after) throw new ThxHestiaError('Resultado de exclusão não confirmado. Confira no painel antes de repetir.');
