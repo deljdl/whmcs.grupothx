@@ -11,7 +11,7 @@ function thxHestiaFtpSuffix($value,string $user): string
 function thxHestiaFtpPath($value): string
 {
     if (!is_string($value) || strlen($value)>160 || $value==='') throw new ThxHestiaError('Informe um diretório do domínio.');
-    // A single / explicitly selects the domain directory; the default is public_html.
+    // A single / selects the domain directory, the expected default for THX hosting.
     if ($value==='/') return '/';
     $value=trim($value,'/');
     if (!preg_match('~^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}(?:/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63})*$~D',$value)
@@ -111,7 +111,7 @@ function thxHestiaAdminFtpPage(int $id,object $admin): void
             <div class="well well-sm">
                 <h4>Criar conta FTP</h4>
                 <div class="form-group"><label>Usuário</label><div class="input-group"><span class="input-group-addon"><?=$esc($ctx['username'])?>_</span><input type="text" class="form-control" id="thx-ftp-name" maxlength="<?=max(0,31-strlen($ctx['username']))?>" autocomplete="off"></div></div>
-                <div class="form-group"><label>Diretório relativo ao domínio</label><input type="text" class="form-control" id="thx-ftp-path" value="public_html" maxlength="160" autocomplete="off"><small>Ex.: public_html (raiz pública), public_html/deploy ou /teste. Use / somente para dar acesso à pasta inteira do domínio.</small></div>
+                <div class="form-group"><label>Diretório relativo ao domínio</label><input type="text" class="form-control" id="thx-ftp-path" value="/" maxlength="160" autocomplete="off"><small>/ = raiz do domínio; public_html = somente pasta pública; /teste = pasta específica. O FTP permanece isolado no diretório escolhido.</small></div>
                 <button type="button" class="btn btn-success" data-action="create">Criar conta</button>
             </div>
         </div>
