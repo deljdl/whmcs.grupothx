@@ -186,7 +186,7 @@ function thxHestiaTransport(#[\SensitiveParameter] array $ctx, string $command,
         'v-add-mail-account'=>[5,false], 'v-delete-mail-account'=>[3,false],
         'v-change-mail-account-password'=>[4,false], 'v-change-mail-account-quota'=>[4,false],
         'v-change-mail-account-rate-limit'=>[4,false],
-        'v-add-web-domain-ftp'=>[5,false], 'v-change-web-domain-ftp-password'=>[4,false],
+        'v-add-web-domain-ftp'=>[5,false], 'v-change-web-domain-ftp-password'=>[4,false], 'v-thx-delete-web-domain-ftp'=>[3,false],
         'v-list-databases'=>[2,true], 'v-add-database'=>[5,false],
         'v-change-database-password'=>[3,false], 'v-delete-database'=>[2,false],
         'v-thx-list-user-disk-quota'=>[2,true], 'v-thx-change-user-disk-quota'=>[5,false],
@@ -606,7 +606,7 @@ function thxHestiaPanelLink(#[\SensitiveParameter] array $params): string
 {
     try {
         $url = 'https://'.thxHestiaHost($params['serverhostname'] ?? null).':'.thxHestiaPort($params['serverport'] ?? null).'/login/';
-        return '<a href="'.htmlspecialchars($url,ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8').'" target="_blank" rel="noopener noreferrer">Abrir painel HestiaCP</a>';
+        return '<a href="'.htmlspecialchars($url,ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8').'" target="_blank" rel="noopener noreferrer">Painel de controle</a>';
     } catch (Throwable $e) {
         return '';
     }
@@ -622,7 +622,7 @@ function hestia_ClientArea(#[\SensitiveParameter] array $params): string
         return $rendered[$id]=thxHestiaClientRender($id);
     } catch(Throwable $e) {
         // Do not reveal server credentials, remote host details, or exception traces.
-        $message=$e instanceof ThxHestiaError?$e->getMessage():'Gerenciamento indisponível. Entre em contato com o suporte.';
+        $message=$e instanceof ThxHestiaError?preg_replace('/Hestia(?:CP)?/i','painel de controle',$e->getMessage()):'Gerenciamento indisponível. Entre em contato com o suporte.';
         return '<div class="alert alert-info">'.htmlspecialchars($message,ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8').'</div>';
     }
 }
@@ -632,3 +632,4 @@ function hestia_LoginLink(#[\SensitiveParameter] array $params): string { return
 // Intentionally inert during pilot. The WHMCS daily cron must not sweep or
 // overwrite unrelated hosting usage/billing before mapping is validated.
 function hestia_UsageUpdate(#[\SensitiveParameter] array $params): void {}
+

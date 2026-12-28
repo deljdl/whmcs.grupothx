@@ -48,7 +48,7 @@ function thxHestiaFtpList(#[\SensitiveParameter] array $ctx): array
 function thxHestiaFtpAction(#[\SensitiveParameter] array $ctx, array $post): array
 {
     $action=$post['action']??null;
-    if (!in_array($action,['create','password'],true)) throw new ThxHestiaError('Ação FTP inválida.');
+    if (!in_array($action,['create','password','delete'],true)) throw new ThxHestiaError('Ação FTP inválida.');
     $before=thxHestiaFtpList($ctx);
     $password='Aa1!'.bin2hex(random_bytes(12));
     if ($action==='create') {
@@ -61,10 +61,14 @@ function thxHestiaFtpAction(#[\SensitiveParameter] array $ctx, array $post): arr
         $name=$post['name']??null;
         if (!is_string($name) || !isset($before[$name]) || ($post['confirm']??null)!==$name) throw new ThxHestiaError('Confirme a conta FTP existente.');
         $path=$before[$name]['path'];
-        $r=thxHestiaTransport($ctx,'v-change-web-domain-ftp-password',[$ctx['username'],$ctx['domain'],$name,$password],false);
+        $r=$action==='delete'?thxHestiaTransport($ctx,'v-thx-delete-web-domain-ftp',[$ctx['username'],$ctx['domain'],$name],false):thxHestiaTransport($ctx,'v-change-web-domain-ftp-password',[$ctx['username'],$ctx['domain'],$name,$password],false);
     }
     if ($r['code']!==0) throw new ThxHestiaError(thxHestiaCode($r['code']));
     $after=thxHestiaFtpList($ctx);
+    if ($action==='delete') {
+        if(isset($after[$name]) || array_diff_key($before,[$name=>true])!==$after) throw new ThxHestiaError('Resultado de exclusão não confirmado. Confira no painel antes de repetir.');
+        return ['message'=>'Conta FTP excluída. Os arquivos do domínio foram mantidos.','accounts'=>$after];
+    }
     if (!isset($after[$name]) || $after[$name]['path']!==$path) throw new ThxHestiaError('Resultado ou diretório FTP divergente. Confira no Hestia antes de repetir.');
     return ['message'=>$action==='create'?'Conta FTP registrada. Teste o FTPS antes do deploy.':'Nova senha FTP definida.',
         'login'=>$name,'password'=>$password,'path'=>$path,'remote'=>$after[$name]['remote'],'host'=>$ctx['host'],'plainhost'=>$ctx['domain'],'accounts'=>$after];
@@ -105,7 +109,7 @@ function thxHestiaAdminFtpPage(int $id,object $admin): void
             <table class="table table-striped table-condensed">
                 <thead><tr><th>Usuário</th><th>Pasta do domínio</th><th>Diretório remoto FTP</th><th>Ações</th></tr></thead>
                 <tbody id="thx-ftp-rows"><?php foreach($list as $name=>$r): ?>
-                    <tr><td><?=$esc($name)?></td><td><?=$esc($r['path'])?></td><td><code><?=$esc($r['remote'])?></code></td><td><button type="button" class="btn btn-default btn-xs" data-action="password" data-name="<?=$esc($name)?>">Nova senha</button></td></tr>
+                    <tr><td><?=$esc($name)?></td><td><?=$esc($r['path'])?></td><td><code><?=$esc($r['remote'])?></code></td><td><button type="button" class="btn btn-default btn-xs" data-action="password" data-name="<?=$esc($name)?>" title="Gerar nova senha FTP">Nova senha</button> <button type="button" class="btn btn-danger btn-xs" data-action="delete" data-name="<?=$esc($name)?>" title="Excluir acesso FTP, mantendo os arquivos">Excluir</button></td></tr>
                 <?php endforeach; ?></tbody>
             </table>
             <div class="well well-sm">
@@ -124,18 +128,19 @@ function thxHestiaAdminFtpPage(int $id,object $admin): void
             function reset(){if(armed){armed.text(armed.attr("data-label")).removeClass("btn-warning");armed=null;}}
             function render(rows){var t=$root.find("#thx-ftp-rows").empty();Object.keys(rows||{}).forEach(function(n){
                 var r=rows[n], tr=$("<tr>");tr.append($("<td>").text(n),$("<td>").text(r.path),$("<td>").append($("<code>").text(r.remote)));
-                tr.append($("<td>").append($("<button>",{type:"button",class:"btn btn-default btn-xs","data-action":"password","data-name":n}).text("Nova senha")));t.append(tr);
+                tr.append($("<td>").append($("<button>",{type:"button",class:"btn btn-default btn-xs","data-action":"password","data-name":n}).text("Nova senha").attr("title","Gerar nova senha FTP")," ",$("<button>",{type:"button",class:"btn btn-danger btn-xs","data-action":"delete","data-name":n,title:"Excluir acesso FTP, mantendo os arquivos"}).text("Excluir")));t.append(tr);
             });}
             $root.off(".thxFtp").on("click.thxFtp","button[data-action]",function(){
                 if(busy)return;var b=$(this),a=b.attr("data-action"),name=b.attr("data-name");
                 if(a==="clear"){clear();return;}
                 if(a==="copy"){var x=$root.find("#thx-ftp-credentials textarea")[0];if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(x.value).then(function(){message("Dados copiados.",true);},function(){x.select();});}else{x.select();document.execCommand("copy");}return;}
-                if(a==="password" && (!armed||armed[0]!==b[0])){reset();b.attr("data-label",b.text()).text("Confirma?").addClass("btn-warning");armed=b;return;}
+                if((a==="password"||a==="delete") && (!armed||armed[0]!==b[0])){reset();b.attr("data-label",b.text()).text("Confirma?").addClass("btn-warning");armed=b;return;}
                 reset();clear();busy=true;$root.find("button").prop("disabled",true);
                 var data={csrf:token,action:a,name:a==="create"?$root.find("#thx-ftp-name").val():name,path:$root.find("#thx-ftp-path").val(),confirm:name||""};
                 $.ajax({url:url,method:"POST",data:data,dataType:"json",cache:false,timeout:60000}).done(function(r){
                     if(!r.success){message(r.message||"Operação não confirmada.",false);return;}
                     render(r.accounts);message(r.message,true);
+                    if(a==="delete")return;
                     var cred=["FTPS recomendado: "+r.host+" (FTP explícito sobre TLS, porta 21)","FTP simples (sem criptografia): "+r.plainhost+" (porta 21)","Usuário: "+r.login,"Senha: "+r.password,"Diretório remoto: "+r.remote].join("\n");
                     $root.find("#thx-ftp-credentials textarea").val(cred);$root.find("#thx-ftp-credentials").show();
                     if(a==="create")$root.find("#thx-ftp-name").val("");
@@ -151,3 +156,4 @@ function thxHestiaAdminFtpPage(int $id,object $admin): void
         else echo '<div class="alert alert-danger">'.htmlspecialchars($message,ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8').'</div>';
     }
 }
+
