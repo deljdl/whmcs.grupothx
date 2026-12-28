@@ -233,8 +233,17 @@ if(!$idServico)
 }
 
 if (!thxServicoUsaCpanel($idServico)) {
-    http_response_code(400);
-    exit('Recurso exclusivo para serviços cPanel.');
+    $isHestia = Capsule::table('tblhosting as h')
+        ->join('tblproducts as p','p.id','=','h.packageid')
+        ->join('tblservers as s','s.id','=','h.server')
+        ->where('h.id',$idServico)->where('p.servertype','hestia')->where('s.type','hestia')->exists();
+    if (!$isHestia) {
+        http_response_code(400);
+        exit('Recurso exclusivo para serviços cPanel ou HestiaCP.');
+    }
+    require_once __DIR__.'/../modules/servers/hestia/admin-mail.php';
+    thxHestiaAdminMailPage($idServico,$admin);
+    exit;
 }
 
 $hospedagem = getDadosHospedagemById($idServico);

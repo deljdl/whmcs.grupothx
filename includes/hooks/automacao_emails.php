@@ -35,14 +35,19 @@ add_hook('AdminAreaHeaderOutput', 1, function($vars)
         return;
     }
 
-    if (!thxServicoUsaCpanel($idServico)) {
-        return;
+    $isCpanel=thxServicoUsaCpanel($idServico);
+    if (!$isCpanel) {
+        $isHestia=Capsule::table('tblhosting as h')
+            ->join('tblproducts as p','p.id','=','h.packageid')
+            ->join('tblservers as s','s.id','=','h.server')
+            ->where('h.id',$idServico)->where('p.servertype','hestia')->where('s.type','hestia')->exists();
+        if (!$isHestia) return;
     }
 
 	$textoBotao = '<i class="fa fa-envelope-o"></i>';
 	$titleBotao = 'Gerenciar E-mails';
 
-	$hospedagem = getDadosHospedagemById($idServico);
+	$hospedagem = $isCpanel ? getDadosHospedagemById($idServico) : null;
 
 	if ($hospedagem)
 	{
