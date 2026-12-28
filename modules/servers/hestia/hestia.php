@@ -26,6 +26,8 @@ function hestia_ConfigOptions(): array
         'Package Name'=>['Type'=>'text','Default'=>'default'],
         'SSH Access'=>['Type'=>'yesno','Description'=>'Legado: deixe desmarcado. Configure o acesso SSH no pacote Hestia.'],
         'IP Address (optional)'=>['Type'=>'text','Description'=>'IPv4 do domínio; por padrão, usa o IPv4 do servidor atribuído.'],
+        'Gerenciamento pelo cliente'=>['Type'=>'yesno','Description'=>'Habilitar e-mail, FTP e bancos na Central do Cliente (somente titular).'],
+        'Limite de FTP adicionais (cliente)'=>['Type'=>'text','Default'=>'5','Description'=>'Máximo de contas FTP adicionais que o cliente pode criar; de 0 a 20.'],
     ];
 }
 
@@ -610,7 +612,20 @@ function thxHestiaPanelLink(#[\SensitiveParameter] array $params): string
     }
 }
 
-function hestia_ClientArea(#[\SensitiveParameter] array $params): string { return thxHestiaPanelLink($params); }
+function hestia_ClientArea(#[\SensitiveParameter] array $params): string
+{
+    static $rendered=[];
+    try {
+        $id=thxHestiaId($params['serviceid']??null);
+        if(isset($rendered[$id]))return $rendered[$id];
+        require_once __DIR__.'/client-resources.php';
+        return $rendered[$id]=thxHestiaClientRender($id);
+    } catch(Throwable $e) {
+        // Do not reveal server credentials, remote host details, or exception traces.
+        $message=$e instanceof ThxHestiaError?$e->getMessage():'Gerenciamento indisponível. Entre em contato com o suporte.';
+        return '<div class="alert alert-info">'.htmlspecialchars($message,ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8').'</div>';
+    }
+}
 function hestia_AdminLink(#[\SensitiveParameter] array $params): string { return thxHestiaPanelLink($params); }
 function hestia_LoginLink(#[\SensitiveParameter] array $params): string { return thxHestiaPanelLink($params); }
 
