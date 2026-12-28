@@ -97,17 +97,38 @@ function thxHestiaMailTest(#[\SensitiveParameter] array $ctx,string $name,#[\Sen
     $mail=$name.'@'.$ctx['domain']; $host='mail.'.$ctx['domain'];
     $to='deljdl+test@gmail.com';
     $body="From: ".$mail."\r\nTo: ".$to."\r\nSubject: Teste de envio do suporte THX\r\nDate: ".date(DATE_RFC2822)."\r\n\r\nTeste de envio solicitado pelo administrador.\r\n";
-    $stream=fopen('php://temp','w+b'); fwrite($stream,$body);rewind($stream);
+    $stream=fopen('php://temp','w+b');
+    if (!$stream) throw new ThxHestiaError('Não foi possível preparar a mensagem de teste.');
+    fwrite($stream,$body);rewind($stream);
     $ch=curl_init();
+    if ($ch===false) {fclose($stream);throw new ThxHestiaError('Não foi possível abrir a conexão SMTP.');}
     try {
-        curl_setopt_array($ch,[CURLOPT_URL=>'smtps://'.$host.':465',CURLOPT_RESOLVE=>[$host.':465:'.$ctx['ip']],
+        if (!curl_setopt_array($ch,[CURLOPT_URL=>'smtps://'.$host.':465',CURLOPT_RESOLVE=>[$host.':465:'.$ctx['ip']],
             CURLOPT_PROXY=>'',CURLOPT_SSL_VERIFYPEER=>true,CURLOPT_SSL_VERIFYHOST=>2,CURLOPT_SSLVERSION=>CURL_SSLVERSION_TLSv1_2,CURLOPT_CONNECTTIMEOUT=>8,
             CURLOPT_TIMEOUT=>20,CURLOPT_RETURNTRANSFER=>true,CURLOPT_USERNAME=>$mail,CURLOPT_PASSWORD=>$password,
-            CURLOPT_MAIL_FROM=>$mail,CURLOPT_MAIL_RCPT=>[$to],CURLOPT_UPLOAD=>true,CURLOPT_INFILE=>$stream]);
-        if (defined('CURLOPT_PROTOCOLS_STR')) curl_setopt($ch,constant('CURLOPT_PROTOCOLS_STR'),'smtps');
-        else curl_setopt($ch,CURLOPT_PROTOCOLS,CURLPROTO_SMTPS);
+            CURLOPT_MAIL_FROM=>'<'.$mail.'>',CURLOPT_MAIL_RCPT=>['<'.$to.'>'],CURLOPT_UPLOAD=>true,CURLOPT_INFILE=>$stream,CURLOPT_INFILESIZE=>strlen($body)])) {
+            throw new ThxHestiaError('Não foi possível configurar o cliente SMTP.');
+        }
+        $protocolOk=defined('CURLOPT_PROTOCOLS_STR') ? curl_setopt($ch,constant('CURLOPT_PROTOCOLS_STR'),'smtps') : curl_setopt($ch,CURLOPT_PROTOCOLS,CURLPROTO_SMTPS);
+        if (!$protocolOk) throw new ThxHestiaError('O cliente cURL não confirmou suporte a SMTPS.');
         $ok=curl_exec($ch); $code=(int)curl_getinfo($ch,CURLINFO_RESPONSE_CODE);
-        if ($ok===false || $code<200 || $code>=300) throw new ThxHestiaError('SMTP não confirmou o envio (código '.$code.'). Confira o limite, senha ou SSL.');
+        if ($ok===false || $code<200 || $code>=300) {
+            $errno=curl_errno($ch);
+            $cause=match($errno) {
+                1=>'protocolo SMTPS indisponível no PHP',
+                6=>'não foi possível resolver o servidor',
+                7=>'conexão TCP recusada ou bloqueada na porta 465',
+                26=>'falha ao ler a mensagem',
+                28=>'tempo de conexão ou resposta excedido',
+                35=>'falha na negociação TLS',
+                51,60=>'certificado TLS não corresponde ao servidor ou não é confiável',
+                55,56=>'a conexão foi interrompida durante o envio',
+                67=>'autenticação SMTP recusada',
+                77=>'certificados CA indisponíveis no servidor WHMCS',
+                default=>'o servidor não confirmou a entrega ao SMTP'
+            };
+            throw new ThxHestiaError('SMTP não confirmou o envio (SMTP '.$code.', cURL '.$errno.'): '.$cause.'.');
+        }
         return ['message'=>'SMTP aceitou o teste para '.$to.'. Confira a caixa de destino.'];
     } finally {curl_close($ch);fclose($stream);}
 }
@@ -304,12 +325,12 @@ function thxHestiaAdminMailPage(int $id,object $admin): void
                 if(message)$body.find("#thx-mail-result").attr("class","alert alert-"+(ok?"success":"warning")).text(message);
                 putWhats($body,whats);
             }).fail(function(){show((message?message+"\n":"")+"Não foi possível atualizar a lista. Confira o estado antes de repetir.",false);putWhats($root,whats);unlock();});}
-            function confirmButton($b,key,label){
+            function confirmButton($b,key){
                 var old=$b.data("thx-confirm");
                 function reset(state){clearTimeout(state.timer);$b.attr("class",state.classes).html(state.html).removeData("thx-confirm");}
                 if(old){var same=old.key===key;reset(old);if(same)return true;}
                 var state={key:key,classes:$b.attr("class"),html:$b.html()};
-                $b.removeClass("btn-primary btn-danger btn-success btn-default btn-info").addClass("btn-warning").text(label||"Confirma?");
+                $b.removeClass("btn-primary btn-danger btn-success btn-default btn-info").addClass("btn-warning").text("Confirma?");
                 state.timer=setTimeout(function(){if($b.data("thx-confirm")===state)reset(state);},5000);
                 $b.data("thx-confirm",state);return false;
             }
@@ -372,7 +393,7 @@ function thxHestiaAdminMailPage(int $id,object $admin): void
                 }
                 if(action==="password-batch"||action==="delete-batch"){
                     var names=selected();if(!names.length){show("Selecione ao menos uma conta.",false);return;}
-                    if(!confirmButton($b,action+":"+JSON.stringify(names),action==="password-batch"?"Confirma alterar "+names.length+" senhas?":"Confirma excluir "+names.length+" caixas e mensagens?"))return;
+                    if(!confirmButton($b,action+":"+JSON.stringify(names)))return;
                     batch(action==="password-batch"?"password":"delete",names,{},function(lines,passwords,failed,ok){refresh(ok+" conta(s) processada(s)."+(lines.length?"\n"+lines.join("\n"):""),!failed,passwords.length?passwords.join("\n")+foot:"");});return;
                 }
                 if(action==="copy-message"||action==="copy-password"){
@@ -389,18 +410,18 @@ function thxHestiaAdminMailPage(int $id,object $admin): void
                 if(action==="save-quota"){
                     data.quota=$root.find("#thx-mail-edit-quota-value").val();
                     if(!/^(0|[1-9][0-9]{0,7})$/.test(data.quota)){show("Informe uma cota válida em MB.",false);return;}
-                    if(!confirmButton($b,"quota:"+account+":"+data.quota,"Confirma cota?"))return;
+                    if(!confirmButton($b,"quota:"+account+":"+data.quota))return;
                     action="quota";
                 }
-                else if(action==="password"){if(!confirmButton($b,"password:"+account,"Confirma?"))return;}
-                else if(action==="delete"){if(!confirmButton($b,"delete:"+account,"Confirma excluir caixa e mensagens?"))return;data.confirm=account+"@"+domain;}
+                else if(action==="password"){if(!confirmButton($b,"password:"+account))return;}
+                else if(action==="delete"){if(!confirmButton($b,"delete:"+account))return;data.confirm=account+"@"+domain;}
                 else if(action==="block"){
                     var rate=$b.attr("data-rate")||"";
-                    if(!confirmButton($b,"block:"+account+":"+rate,rate?"Confirma substituir limite "+rate+"?":"Confirma bloquear envio?"))return;
+                    if(!confirmButton($b,"block:"+account+":"+rate))return;
                     data.confirmRate=rate;
                 }
-                else if(action==="unblock"){if(!confirmButton($b,"unblock:"+account,"Confirma liberar (limite padrão)?"))return;}
-                else if(action==="test"){if(!confirmButton($b,"test:"+account,"Confirma teste para deljdl+test@gmail.com?"))return;}
+                else if(action==="unblock"){if(!confirmButton($b,"unblock:"+account))return;}
+                else if(action==="test"){if(!confirmButton($b,"test:"+account))return;}
                 lock();api(action,account,data).done(function(r){
                     if(r.success)refresh(r.message,true,r.password?formatSaved(account,r.password)+foot:"");
                     else {show(r.message||"Operação não confirmada.",false);unlock();}
