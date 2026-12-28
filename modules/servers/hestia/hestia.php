@@ -189,6 +189,7 @@ function thxHestiaTransport(#[\SensitiveParameter] array $ctx, string $command,
         'v-add-web-domain-ftp'=>[5,false], 'v-change-web-domain-ftp-password'=>[4,false], 'v-thx-delete-web-domain-ftp'=>[3,false],
         'v-list-databases'=>[2,true], 'v-add-database'=>[5,false],
         'v-change-database-password'=>[3,false], 'v-delete-database'=>[2,false],
+        'v-thx-list-domain-smtp-rate'=>[3,true], 'v-thx-change-domain-smtp-rate'=>[6,false],
         'v-thx-list-user-limits'=>[3,true], 'v-thx-change-user-limit'=>[7,false],
         'v-thx-list-user-disk-quota'=>[2,true], 'v-thx-change-user-disk-quota'=>[5,false],
     ];

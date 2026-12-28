@@ -24,6 +24,11 @@ function thxHestiaLimitValue($value,bool $rate=false): string
     if (!preg_match('/^(?:0|[1-9][0-9]{0,8})$/D',$value)) throw new ThxHestiaError('Informe um número inteiro válido.');
     return $value;
 }
+function thxHestiaDomainRateValue($value): string
+{
+    if (!is_string($value)||!preg_match('/^(?:[1-9][0-9]{0,5}|1000000)$/D',$value)) throw new ThxHestiaError('Informe um limite total entre 1 e 1.000.000 destinatários por hora.');
+    return $value;
+}
 function thxHestiaLimitsBinding(array $ctx,array $row): array
 {
     return ['serviceid'=>$ctx['serviceid'],'serverid'=>$ctx['serverid'],'username'=>$ctx['username'],'domain'=>$ctx['domain'],
@@ -52,9 +57,20 @@ function thxHestiaLimitsRead(#[\SensitiveParameter] array $ctx): array
         if($rate===null)throw new ThxHestiaError('Limite de envio atual não confirmado.');
         $values['MAIL_RATE_LIMIT']=$rate;
     }
+    // The total is an independently managed SMTP policy, not the Hestia
+    // native per-mailbox package value. Older/unconfigured servers remain usable.
+    $domainRateSupported=false;
+    try {
+        $total=thxHestiaRead($ctx,'v-thx-list-domain-smtp-rate',[$ctx['username'],$ctx['domain'],'json'],$ctx['domain']);
+        if (is_array($total)&&($total['SUPPORTED']??null)==='yes'
+            &&($total['USER']??null)===$ctx['username']&&($total['DATE']??null)===$row['DATE']&&($total['TIME']??null)===$row['TIME']) {
+            $values['DOMAIN_SMTP_RATE']=thxHestiaDomainRateValue($total['RATE_LIMIT']??null);
+            $domainRateSupported=true;
+        }
+    } catch (Throwable $ignored) { /* No edit without an authoritative read. */ }
     $backups=$row['BACKUPS']??null;
     $backupUsage=$row['U_BACKUPS']??null;
-    return ['binding'=>thxHestiaLimitsBinding($ctx,$row),'values'=>$values,'usage'=>$usage,'rate'=>$rate,'rateSupported'=>$rateSupported,
+    return ['binding'=>thxHestiaLimitsBinding($ctx,$row),'values'=>$values,'usage'=>$usage,'rate'=>$rate,'rateSupported'=>$rateSupported,'domainRateSupported'=>$domainRateSupported,
         'rateEffective'=>is_string($row['MAIL_RATE_EFFECTIVE']??null)?$row['MAIL_RATE_EFFECTIVE']:null,'backups'=>is_string($backups)?$backups:null,'backupUsage'=>is_string($backupUsage)?$backupUsage:null];
 }
 function thxHestiaLimitsPlan(array $snapshot,array $current,$requested): array
@@ -68,9 +84,9 @@ function thxHestiaLimitsPlan(array $snapshot,array $current,$requested): array
     }
     $plan=[];
     foreach($values as $key=>$old){
-        $new=thxHestiaLimitValue($requested[$key],$key==='MAIL_RATE_LIMIT');
+        $new=$key==='DOMAIN_SMTP_RATE'?thxHestiaDomainRateValue($requested[$key]):thxHestiaLimitValue($requested[$key],$key==='MAIL_RATE_LIMIT');
         if($new===$old)continue;
-        if($key!=='MAIL_RATE_LIMIT'&&$new!=='unlimited'&&(int)$new<(int)$current['usage'][$key]) {
+        if(!in_array($key,['MAIL_RATE_LIMIT','DOMAIN_SMTP_RATE'],true)&&$new!=='unlimited'&&(int)$new<(int)$current['usage'][$key]) {
             throw new ThxHestiaError(thxHestiaLimitFields()[$key][0].': o novo limite é inferior ao uso atual.');
         }
         $plan[$key]=[$old,$new];
@@ -85,8 +101,9 @@ function thxHestiaLimitsApply(#[\SensitiveParameter] array $ctx,array $snapshot,
     $confirmed=[];$failure=null;
     foreach($plan as $key=>[$old,$new]){
         try{
-            $r=thxHestiaTransport($ctx,'v-thx-change-user-limit',[$ctx['username'],$ctx['domain'],$key,$old,$new,
-                $current['binding']['date'],$current['binding']['time']],false);
+            $r=$key==='DOMAIN_SMTP_RATE'
+                ?thxHestiaTransport($ctx,'v-thx-change-domain-smtp-rate',[$ctx['username'],$ctx['domain'],$old,$new,$current['binding']['date'],$current['binding']['time']],false)
+                :thxHestiaTransport($ctx,'v-thx-change-user-limit',[$ctx['username'],$ctx['domain'],$key,$old,$new,$current['binding']['date'],$current['binding']['time']],false);
             if($r['code']!==0){
                 $msg=match($r['code']){
                     8=>'Limite inferior ao uso existente.',
@@ -98,7 +115,7 @@ function thxHestiaLimitsApply(#[\SensitiveParameter] array $ctx,array $snapshot,
             }
             $confirmed[]=$key;
         }catch(Throwable $e){
-            $label=$key==='MAIL_RATE_LIMIT'?'E-mails por hora / caixa':thxHestiaLimitFields()[$key][0];
+            $label=match($key){'MAIL_RATE_LIMIT'=>'E-mails por hora / caixa','DOMAIN_SMTP_RATE'=>'Destinatários por hora / domínio',default=>thxHestiaLimitFields()[$key][0]};
             $failure=$label.': '.($e instanceof ThxHestiaError?$e->getMessage():'Resultado não confirmado.');
             break;
         }
@@ -154,6 +171,7 @@ function thxHestiaAdminPackagePage(int $id,object $admin): void
         $url='hestia-resources-core.php?id='.$id.'&section=package';
         $fields=thxHestiaLimitFields();
         if($state['rateSupported'])$fields['MAIL_RATE_LIMIT']=['E-mails por hora / caixa','Limite padrão de envio para cada caixa do domínio. Exceções individuais continuam valendo.'];
+        if($state['domainRateSupported'])$fields['DOMAIN_SMTP_RATE']=['Destinatários por hora / domínio','Teto compartilhado entre todas as caixas deste domínio, para SMTP autenticado. A contagem considera cada destinatário e usa a média móvel do Exim.'];
         ?>
         <div id="thx-package" data-url="<?=$esc($url)?>" data-token="<?=$esc($token)?>">
           <div class="panel panel-default"><div class="panel-body">
@@ -165,17 +183,18 @@ function thxHestiaAdminPackagePage(int $id,object $admin): void
             <form id="thx-package-form" autocomplete="off">
             <div class="row" style="display:flex;flex-wrap:wrap">
               <?php foreach($fields as $field=>$label):
-                $val=$state['values'][$field];$special=$field==='MAIL_RATE_LIMIT'?'system':'unlimited';
+                $val=$state['values'][$field];$isTotal=$field==='DOMAIN_SMTP_RATE';$special=$isTotal?'':($field==='MAIL_RATE_LIMIT'?'system':'unlimited');
                 $isSpecial=$val===$special;?>
               <div class="col-xs-12 col-sm-6 col-md-3 form-group" style="margin-bottom:22px" data-field="<?=$esc($field)?>" data-special="<?=$esc($special)?>">
                 <label for="thx-package-<?=$esc($field)?>"><?=$esc($label[0])?> <i class="fa fa-question-circle text-muted" title="<?=$esc($label[1])?>"></i></label>
-                <input id="thx-package-<?=$esc($field)?>" class="form-control" type="number" min="0" max="999999999" step="1" <?=$isSpecial?'disabled':''?> value="<?=$isSpecial?'':$esc($val)?>" required>
-                <label style="font-weight:normal;margin-top:5px"><input type="checkbox" <?=$isSpecial?'checked':''?>> <?=$field==='MAIL_RATE_LIMIT'?'Herdar do servidor':'Ilimitado'?></label>
+                <input id="thx-package-<?=$esc($field)?>" class="form-control" type="number" min="<?=$isTotal?'1':'0'?>" max="<?=$isTotal?'1000000':'999999999'?>" step="1" <?=$isSpecial?'disabled':''?> value="<?=$isSpecial?'':$esc($val)?>" required>
+                <?php if(!$isTotal): ?><label style="font-weight:normal;margin-top:5px"><input type="checkbox" <?=$isSpecial?'checked':''?>> <?=$field==='MAIL_RATE_LIMIT'?'Herdar do servidor':'Ilimitado'?></label><?php else: ?><small class="text-muted" style="display:block">Total de todas as caixas · SMTP autenticado</small><?php endif; ?>
                 <?php if(isset($state['usage'][$field])): ?><small class="text-muted" style="display:block">Em uso: <span data-used><?=$esc($state['usage'][$field])?></span></small><?php endif; ?>
               </div>
               <?php endforeach; ?>
             </div>
             <?php if(!$state['rateSupported']): ?><p class="text-muted">E-mails por hora / caixa: <strong><?=$esc($state['rate']==='system'?('Padrão do servidor'.($state['rateEffective']!==null&&$state['rateEffective']!=='unavailable'?' ('.$state['rateEffective'].')':'')):($state['rate']??'Não disponível'))?></strong> (consulta; ajuste protegido ainda não disponível).</p><?php endif;?>
+            <?php if(!$state['domainRateSupported']): ?><p class="text-muted">Destinatários por hora / domínio: <strong>Não disponível para edição neste servidor.</strong></p><?php endif; ?>
             <?php if($state['backups']!==null): ?><p class="text-muted">Backups configurados: <strong><?=$esc($state['backups'])?></strong> (retenção definida pelo pacote nativo).</p><?php endif;?>
             <p class="text-muted">FTP: o limite da Central do Cliente é configurado no produto; o painel nativo não oferece limite por pacote equivalente. Limites de aliases, contas de e-mail e registros DNS são por domínio; o uso mostra o maior número em um domínio.</p>
             <button type="submit" class="btn btn-primary" id="thx-package-save"><i class="fa fa-save"></i> Salvar configurações</button>
