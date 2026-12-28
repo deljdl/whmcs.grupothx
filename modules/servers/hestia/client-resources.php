@@ -194,6 +194,16 @@ function thxHestiaClientRender(int $id): string
     #thx-hestia-client .thx-confirm-field input {width:100%;margin-top:4px!important}
     #thx-hestia-client .thx-credentials textarea {width:100%;font-size:13px;min-height:90px;resize:vertical;margin:8px 0;color:inherit}
     #thx-hestia-client .thx-directory {overflow-wrap:anywhere;font-size:12px;color:inherit}
+    #thx-hestia-client.thx-native-tab-view {margin-top:0}
+    #thx-hestia-client.thx-native-tab-view .thx-card {margin-bottom:0}
+    .thx-hosting-panel-access {text-align:center;margin:12px 0 0}
+    .thx-hosting-panel-access .thx-panel-link {display:flex;align-items:center;flex-direction:column;gap:6px}
+    .thx-hosting-panel-access .thx-muted {font-size:12px;opacity:.8}
+    #thx-hestia-client .thx-mail-config {border-top:1px solid rgba(128,128,128,.25);padding-top:12px;margin-top:16px}
+    #thx-hestia-client .thx-mail-config summary {cursor:pointer;font-weight:600;font-size:13px;list-style:revert;text-align:left}
+    #thx-hestia-client .thx-mail-settings {display:flex;gap:12px;flex-wrap:wrap;margin:12px 0}
+    #thx-hestia-client .thx-mail-settings > div {flex:1 1 180px;padding:10px 12px;border:1px solid rgba(128,128,128,.25);border-radius:5px}
+    #thx-hestia-client .thx-mail-settings strong {display:block;margin-bottom:3px}
     #thx-hestia-client [hidden] {display:none!important}
     #thx-hestia-client[aria-busy="true"] {opacity:.8}
     @media(max-width:600px){
@@ -226,7 +236,7 @@ function thxHestiaClientRender(int $id): string
         <?php endif; ?>
       <?php endif; ?>
       </div>
-      <section class="thx-card">
+      <section class="thx-card" data-resource-tab="mail">
         <div class="thx-card-head"><h4><i class="far fa-envelope" aria-hidden="true"></i> Contas de e-mail</h4><a class="btn btn-default thx-button" target="_blank" rel="noopener noreferrer" href="<?=$esc($webmailUrl)?>" title="Abrir o webmail"><i class="fas fa-external-link-alt" aria-hidden="true"></i> Webmail</a></div>
         <div class="thx-card-body">
           <?php if($mailError): ?><p class="text-danger"><?=$esc($mailError)?></p><?php else: ?>
@@ -245,9 +255,18 @@ function thxHestiaClientRender(int $id): string
             <label for="thx-mail-name">Nova conta de e-mail</label><div class="thx-input"><input id="thx-mail-name" class="form-control" required name="account" autocomplete="off" maxlength="64" placeholder="contato"><span>@<?=$esc($ctx['domain'])?></span></div>
           </div><button type="submit" class="btn btn-primary thx-button" title="Criar uma nova caixa de e-mail">Criar conta</button></div></form></div>
           <?php endif; ?>
+          <details class="thx-mail-config">
+            <summary title="Mostrar os dados para configurar Outlook e outros aplicativos">Como configurar o e-mail no Outlook</summary>
+            <p class="thx-muted">Adicione a conta manualmente no Outlook e selecione IMAP. Use o endereço de e-mail completo e a senha da própria caixa em ambos os servidores.</p>
+            <div class="thx-mail-settings">
+              <div><strong>Entrada (IMAP)</strong>Servidor: mail.<?=$esc($ctx['domain'])?><br>Porta: 993<br>Criptografia: SSL/TLS</div>
+              <div><strong>Saída (SMTP)</strong>Servidor: mail.<?=$esc($ctx['domain'])?><br>Porta: 465<br>Criptografia: SSL/TLS<br>Autenticação obrigatória</div>
+            </div>
+            <p class="thx-muted">Usuário: seu endereço completo, por exemplo contato@<?=$esc($ctx['domain'])?>. Utilize a senha do e-mail, não a da hospedagem.</p>
+          </details>
         </div>
       </section>
-      <section class="thx-card">
+      <section class="thx-card" data-resource-tab="ftp">
         <div class="thx-card-head"><h4><i class="fas fa-folder-open" aria-hidden="true"></i> Contas FTP</h4></div>
         <div class="thx-card-body">
           <?php if($ftpError): ?><p class="text-danger"><?=$esc($ftpError)?></p><?php else: ?>
@@ -269,7 +288,7 @@ function thxHestiaClientRender(int $id): string
           <?php endif; ?>
         </div>
       </section>
-      <section class="thx-card">
+      <section class="thx-card" data-resource-tab="db">
         <div class="thx-card-head"><h4><i class="fas fa-database" aria-hidden="true"></i> Bancos de dados</h4></div>
         <div class="thx-card-body">
           <?php if($dbError): ?><p class="text-danger"><?=$esc($dbError)?></p><?php else: ?>
@@ -307,8 +326,50 @@ function thxHestiaClientRender(int $id): string
       function alertResult(message){
         var box=root.querySelector("#thx-client-result"),alert=document.createElement("div");
         alert.className="alert alert-danger";alert.textContent=message;box.replaceChildren(alert);
-        box.scrollIntoView({block:"nearest",behavior:"smooth"});
+        if(!box.hidden)box.scrollIntoView({block:"nearest",behavior:"smooth"});
       }
+      // Use the existing theme's product-detail tabs when available. Keep
+      // the single authorized AJAX root and move it between resource panes;
+      // the unenhanced page continues working in other themes.
+      var nativeTabs=null,activeResource=null,resultResource=null;
+      function applyResourceTab(){
+        if(!nativeTabs)return;
+        var header=root.querySelector(".thx-top");if(header)header.remove();
+        root.querySelectorAll("[data-resource-tab]").forEach(function(el){el.hidden=el.dataset.resourceTab!==activeResource;});
+        var result=root.querySelector("#thx-client-result");if(result)result.hidden=!!resultResource&&resultResource!==activeResource;
+      }
+      function installNativeTabs(){
+        if(nativeTabs)return;
+        var $=window.jQuery,domainPane=root.closest(".tab-pane#domain");
+        if(!$||!$.fn||typeof $.fn.tab!=="function"||!domainPane)return;
+        var container=domainPane.parentElement;
+        if(!container||!container.classList.contains("product-details-tab-container"))return;
+        var navRow=container.previousElementSibling,nav=navRow&&navRow.querySelector(".nav-tabs");
+        if(!nav||!nav.querySelector('a[href="#domain"]'))return;
+        var header=root.querySelector(".thx-top"),panel=header&&header.querySelector(".thx-panel-link");
+        if(!panel)return;
+        var config=[["mail","E-mail","far fa-envelope"],["ftp","FTP","fas fa-folder-open"],["db","Bancos de dados","fas fa-database"]];
+        if(config.some(function(item){return document.getElementById("thx-resource-"+item[0]);}))return;
+        nativeTabs={};
+        var last=nav.querySelector('a[href="#domain"]').closest("li");
+        config.forEach(function(item){
+          var name=item[0],id="thx-resource-"+name;
+          var li=document.createElement("li"),a=document.createElement("a"),icon=document.createElement("i");
+          a.href="#"+id;a.setAttribute("data-toggle","tab");a.setAttribute("role","tab");a.setAttribute("aria-controls",id);
+          icon.className=item[2]+" fa-fw";icon.setAttribute("aria-hidden","true");
+          a.append(icon,document.createTextNode(" "+item[1]));li.append(a);last.after(li);last=li;
+          var pane=document.createElement("div");pane.id=id;pane.className="tab-pane fade";pane.setAttribute("role","tabpanel");
+          container.append(pane);nativeTabs[name]=pane;
+          $(a).on("shown.bs.tab",function(){reset();activeResource=name;pane.append(root);applyResourceTab();});
+        });
+        var access=document.createElement("div");access.className="thx-hosting-panel-access";access.append(panel);
+        var originalModule=root.closest(".module-client-area");
+        if(originalModule&&originalModule.parentElement===domainPane)originalModule.before(access);else domainPane.append(access);
+        root.classList.add("thx-native-tab-view");activeResource="mail";nativeTabs.mail.append(root);applyResourceTab();
+        // The normal hosting information remains the initial active tab.
+        // Re-selecting any resource tab preserves the form state and CSRF.
+      }
+      if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",installNativeTabs,{once:true});else installNativeTabs();
       root.addEventListener("click",function(e){
         var cp=e.target.closest("[data-thx-copy]"),clear=e.target.closest("[data-thx-clear]");
         if(clear){clearCredentials();return;}
@@ -334,7 +395,7 @@ function thxHestiaClientRender(int $id): string
         }
         if(!form.reportValidity())return;
         if(b.dataset.confirmValue&&form.elements.confirm.value!==b.dataset.confirmValue)return;
-        var payload=new URLSearchParams(new FormData(form));reset();clearCredentials();
+        var payload=new URLSearchParams(new FormData(form));resultResource=activeResource;reset();clearCredentials();
         busy=true;root.setAttribute("aria-busy","true");root.querySelectorAll("button,input").forEach(function(x){x.disabled=true;});
         var oldText=b.textContent;b.textContent="Aguarde...";
         try{
@@ -342,8 +403,8 @@ function thxHestiaClientRender(int $id): string
           if(!response.ok||new URL(response.url).origin!==location.origin)throw new Error("response");
           var doc=new DOMParser().parseFromString(await response.text(),"text/html"),next=doc.getElementById("thx-hestia-client");
           if(!next||next.dataset.service!==root.dataset.service||next.dataset.processed!=="1")throw new Error("session");
-          root.replaceChildren(...Array.from(next.childNodes));
-          var result=root.querySelector("#thx-client-result");if(result&&result.children.length)result.scrollIntoView({block:"nearest",behavior:"smooth"});
+          root.replaceChildren(...Array.from(next.childNodes));applyResourceTab();
+          var result=root.querySelector("#thx-client-result");if(result&&!result.hidden&&result.children.length)result.scrollIntoView({block:"nearest",behavior:"smooth"});
         }catch(err){
           blocked=true;
           alertResult("Não foi possível confirmar o resultado. Recarregue a página para conferir a lista antes de repetir.");
