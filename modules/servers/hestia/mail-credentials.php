@@ -85,6 +85,41 @@ final class ThxHestiaMailVault
                 || !$this->safePath($path) || !rename($tmp,$path)) throw new ThxHestiaError('Não foi possível gravar a senha criptografada.');
         } finally { if (is_file($tmp)) @unlink($tmp); }
     }
+    private function ratePath(string $name): string
+    {
+        return $this->path($name).'.rate.json';
+    }
+    public function saveRate(string $name,array $row,string $rate): void
+    {
+        if(!preg_match('/^[1-9][0-9]{0,8}$/D',$rate))throw new ThxHestiaError('Limite anterior inválido; não foi possível bloquear sem perder a configuração.');
+        $path=$this->ratePath($name);
+        if(!$this->safePath($path))throw new ThxHestiaError('Arquivo de limite anterior inseguro.');
+        $plain=json_encode(['identity'=>$this->identity($name,$row),'rate'=>$rate],JSON_THROW_ON_ERROR);
+        $tmp=tempnam($this->dir,'.rate-');
+        if($tmp===false)throw new ThxHestiaError('Não foi possível guardar o limite anterior.');
+        try{
+            if(!chmod($tmp,0600)||file_put_contents($tmp,$plain,LOCK_EX)!==strlen($plain)||!$this->safePath($path)||!rename($tmp,$path))
+                throw new ThxHestiaError('Não foi possível guardar o limite anterior.');
+        }finally{if(is_file($tmp))@unlink($tmp);}
+    }
+    public function getRate(string $name,array $row): ?string
+    {
+        $path=$this->ratePath($name);
+        if(!$this->safePath($path))throw new ThxHestiaError('Arquivo de limite anterior inseguro.');
+        if(!is_file($path))return null;
+        if(filesize($path)>4096)throw new ThxHestiaError('Limite anterior não confirmado.');
+        try{$data=json_decode((string)file_get_contents($path),true,16,JSON_THROW_ON_ERROR);}
+        catch(Throwable $e){throw new ThxHestiaError('Limite anterior não confirmado.');}
+        if(!is_array($data)||!is_array($data['identity']??null)||!is_string($data['rate']??null)||!preg_match('/^[1-9][0-9]{0,8}$/D',$data['rate']))
+            throw new ThxHestiaError('Limite anterior não confirmado.');
+        if($data['identity']!==$this->identity($name,$row))return null;
+        return $data['rate'];
+    }
+    public function forgetRate(string $name): void
+    {
+        $path=$this->ratePath($name);
+        if(!$this->safePath($path)||(is_file($path)&&!unlink($path)))throw new ThxHestiaError('Não foi possível limpar o limite anterior.');
+    }
     public function locked(callable $op)
     {
         $path=$this->dir.'/'.hash('sha256',json_encode($this->identity,JSON_THROW_ON_ERROR)).'.lock';

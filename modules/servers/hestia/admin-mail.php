@@ -45,6 +45,7 @@ function thxHestiaMailContext(int $id): array
     if (!$mail || ($mail['SUSPENDED'] ?? null) !== 'no') {
         throw new ThxHestiaError('Domínio de e-mail principal não disponível.');
     }
+    $ctx['mail_domain_rate']=is_string($mail['RATE_LIMIT']??null)?$mail['RATE_LIMIT']:'';
     return $ctx;
 }
 
@@ -137,7 +138,7 @@ function thxHestiaMailAction(#[\SensitiveParameter] array $ctx,array $post): arr
 {
     $name=thxHestiaMailNameFromInput($post['account'] ?? null,$ctx['domain']);
     $action=$post['action'] ?? '';
-    if (!in_array($action,['create','password','quota','delete','block','unblock','copy','test'],true)) {
+    if (!in_array($action,['create','password','quota','rate','delete','block','unblock','copy','test'],true)) {
         throw new ThxHestiaError('Ação inválida.');
     }
     $list=thxHestiaMailList($ctx);
@@ -165,6 +166,7 @@ function thxHestiaMailAction(#[\SensitiveParameter] array $ctx,array $post): arr
         thxHestiaMailWrite($ctx,'v-delete-mail-account',[$name]);
         if (array_key_exists($name,thxHestiaMailList($ctx))) throw new ThxHestiaError('Exclusão não confirmada; confira antes de repetir.');
         $ctx['vault']->forget($name);
+        $ctx['vault']->forgetRate($name);
         return ['message'=>'Caixa excluída.'];
     }
     if ($before['SUSPENDED']!=='no') throw new ThxHestiaError('Caixa suspensa no Hestia. Confira antes de modificar.');
@@ -183,21 +185,51 @@ function thxHestiaMailAction(#[\SensitiveParameter] array $ctx,array $post): arr
         return ['message'=>'Cota alterada.'];
     }
     $rate=$before['RATE_LIMIT'];
+    // Native Hestia uses a regular expression for the effective Exim limits
+    // file. Refuse ambiguous dotted-account matches before invoking it.
+    foreach(array_keys($list) as $other){
+        if($other!==$name&&preg_match('/^'.$name.'$/D',(string)$other)===1)
+            throw new ThxHestiaError('Nome de caixa possui correspondência ambígua na rotina nativa. Confira ambas as contas antes de alterar.');
+    }
+    if($action==='rate'){
+        $expected=$post['expectedRate']??null;
+        $new=$post['rate']??null;
+        if(!is_string($expected)||$expected!==$rate)throw new ThxHestiaError('O limite mudou. Atualize a lista antes de salvar.');
+        if($rate==='0')throw new ThxHestiaError('Caixa bloqueada para envio. Desbloqueie antes de alterar o limite.');
+        if(!is_string($new)||($new!=='system'&&!preg_match('/^[1-9][0-9]{0,5}$/D',$new)))throw new ThxHestiaError('Informe um limite positivo ou use o padrão do domínio.');
+        $target=$new==='system'?'':$new;
+        if($target===$rate)return ['message'=>'O limite já está configurado.'];
+        thxHestiaMailWrite($ctx,'v-change-mail-account-rate-limit',[$name,$new]);
+        $after=thxHestiaMailRead($ctx,$name);
+        if($after['RATE_LIMIT']!==$target||$after['SUSPENDED']!=='no')throw new ThxHestiaError('Limite não confirmado. Confira antes de repetir.');
+        $ctx['vault']->forgetRate($name);
+        if(function_exists('logActivity'))try{logActivity('THX Hestia: limite de envio de '.$name.'@'.$ctx['domain'].' alterado para '.$new.' (serviço '.$ctx['serviceid'].')');}catch(Throwable $ignored){}
+        return ['message'=>$new==='system'?'Limite padrão do domínio restaurado.':'Limite individual configurado: '.$new.' envios/hora.'];
+    }
     if (($action==='block' && $rate==='0') || ($action==='unblock' && $rate!=='0')) {
         return ['message'=>'A caixa já está no estado solicitado. Nenhum aviso reenviado.'];
     }
     // Preserve custom rate policy: a caller must explicitly approve replacing
     // a non-default limit; release restores inherited system/domain rate.
     if ($action==='block' && $rate!=='' && ($post['confirmRate'] ?? '')!==$rate) {
-        throw new ThxHestiaError('Há limite individual de '.$rate.' envios/hora. Confirme a substituição antes de bloquear.');
+        throw new ThxHestiaError('Há limite individual de '.$rate.' envios/hora. Confirme o bloqueio temporário.');
     }
-    $new=$action==='block'?'0':'system';
+    // Keep any previous individual limit when blocking, and restore it on
+    // unblock instead of silently switching to the default.
+    if($action==='block'){
+        if($rate!=='')$ctx['vault']->saveRate($name,$before,$rate);
+        else $ctx['vault']->forgetRate($name);
+        $new='0';
+    }else{
+        $new=$ctx['vault']->getRate($name,$before)??'system';
+    }
     thxHestiaMailWrite($ctx,'v-change-mail-account-rate-limit',[$name,$new]);
     $after=thxHestiaMailRead($ctx,$name);
-    if ($after['RATE_LIMIT']!==($action==='block'?'0':'') || $after['SUSPENDED']!=='no') {
+    if ($after['RATE_LIMIT']!==($new==='system'?'':$new) || $after['SUSPENDED']!=='no') {
         throw new ThxHestiaError('Estado de envio não confirmado. Confira o Hestia antes de repetir.');
     }
-    $msg=$action==='block'?'Envio bloqueado; recebimento e login permanecem ativos.':'Envio liberado com limite padrão.';
+    if($action==='unblock')$ctx['vault']->forgetRate($name);
+    $msg=$action==='block'?'Envio bloqueado; recebimento e login permanecem ativos.':($new==='system'?'Envio liberado com limite padrão.':'Envio liberado com limite anterior de '.$new.' envios/hora.');
     $msg.=' '.notificarStatusEnvioEmail(['id'=>$ctx['serviceid'],'domain'=>$ctx['domain']],$action==='block'?'bloquear':'desbloquear',$name.'@'.$ctx['domain']);
     return ['message'=>$msg];
 }
@@ -244,6 +276,13 @@ function thxHestiaAdminMailPage(int $id,object $admin): void
                 <button type="button" class="btn btn-success btn-sm" data-action="save-quota">Salvar Cota</button>
                 <button type="button" class="btn btn-default btn-sm" data-action="cancel-quota">Cancelar</button>
             </div>
+            <div id="thx-mail-edit-rate" class="well well-sm" style="display:none">
+                <label id="thx-mail-edit-rate-label" for="thx-mail-edit-rate-value">Limite individual de envios por hora</label><br>
+                <input type="number" min="1" max="999999" step="1" class="form-control input-sm" id="thx-mail-edit-rate-value" style="display:inline-block;width:120px">
+                <label style="font-weight:normal;margin:0 8px"><input type="checkbox" id="thx-mail-edit-rate-inherit"> Usar padrão do domínio</label>
+                <button type="button" class="btn btn-success btn-sm" data-action="save-rate">Salvar limite</button>
+                <button type="button" class="btn btn-default btn-sm" data-action="cancel-rate">Cancelar</button>
+            </div>
             <div id="thx-mail-list">
                 <div class="row">
                     <div class="col-md-6"><h4 style="margin-top:0"><?=count($list)?> contas de e-mail <small><?=$esc($ctx['domain'])?> · HestiaCP</small></h4></div>
@@ -263,7 +302,7 @@ function thxHestiaAdminMailPage(int $id,object $admin): void
                 <input type="search" class="form-control" id="thx-mail-filter" placeholder="Pesquisar e-mail...">
                 <div class="table-responsive" style="margin-top:10px">
                     <table class="table table-condensed table-striped">
-                        <thead><tr><th width="30"><input type="checkbox" id="thx-mail-select-all"></th><th>E-mail</th><th>Cota</th><th>Uso</th><th>%</th><th>Envio</th><th width="180"></th></tr></thead>
+                        <thead><tr><th width="30"><input type="checkbox" id="thx-mail-select-all"></th><th>E-mail</th><th>Cota</th><th>Uso</th><th>%</th><th>Envios/h</th><th>Envio</th><th width="180"></th></tr></thead>
                         <tbody>
                         <?php foreach ($list as $name=>$row):
                             try {$name=thxHestiaMailAccountName((string)$name);$mail=thxHestiaMailRead($ctx,$name);} catch(Throwable $e){$mail=null;}
@@ -278,6 +317,14 @@ function thxHestiaAdminMailPage(int $id,object $admin): void
                                 <td><?=$esc($q==='unlimited'?'∞':($q===''?'Não confirmado':$q.' MB'))?></td>
                                 <td><?=$esc($used===''?'Não confirmado':$used.' MB')?></td>
                                 <td><?=$esc($pct)?></td>
+                                <td>
+                                <?php if($mail&&$suspended==='no'&&$rate!=='0'):
+                                    $inherited=$ctx['mail_domain_rate']??'';
+                                    $label=$rate!==''?$rate:($inherited!==''?$inherited.' (padrão)':'Padrão');
+                                ?>
+                                    <button type="button" class="btn btn-default btn-xs" data-account="<?=$esc($name)?>" data-rate="<?=$esc($rate)?>" data-action="rate" title="Alterar limite de envios por hora"><?=$esc($label)?> <i class="fa fa-pencil"></i></button>
+                                <?php else: ?><?=$rate==='0'?'Bloqueado':'—'?><?php endif;?>
+                                </td>
                                 <td><?php if ($mail && $suspended==='no'): ?>
                                     <button type="button" class="btn btn-xs btn-<?=$rate==='0'?'danger':'success'?>" data-account="<?=$esc($name)?>" data-rate="<?=$esc($rate)?>" data-action="<?=$rate==='0'?'unblock':'block'?>" title="<?=$rate==='0'?'Envio bloqueado':'Envio ativo'?>"><i class="fa fa-<?=$rate==='0'?'unlock':'ban'?>"></i> <?=$rate==='0'?'Desbloquear Envio':'Bloquear Envio'?></button>
                                 <?php else: ?><?=$suspended==='yes'?'Caixa suspensa':'Não confirmado'?><?php endif; ?></td>
@@ -369,6 +416,7 @@ function thxHestiaAdminMailPage(int $id,object $admin): void
             $root.on("input","#thx-mail-filter",function(){var s=this.value.toLowerCase();$root.find("tbody tr").each(function(){$(this).toggle(String($(this).attr("data-email")).toLowerCase().indexOf(s)!==-1);});});
             $root.on("change","#thx-mail-select-all",function(){visibleRows().find(".thx-mail-check:not(:disabled)").prop("checked",this.checked);updateCount();});
             $root.on("change",".thx-mail-check",updateCount);
+            $root.on("change","#thx-mail-edit-rate-inherit",function(){$root.find("#thx-mail-edit-rate-value").prop("disabled",this.checked);});
             $root.on("click","button[data-action]",function(){
                 if(busy)return;
                 var $b=$(this), action=$b.attr("data-action"), account=$b.attr("data-account")||"", data={};
@@ -399,7 +447,25 @@ function thxHestiaAdminMailPage(int $id,object $admin): void
                 if(action==="copy-message"||action==="copy-password"){
                     lock();api("copy",account).done(function(r){unlock();if(r.success&&r.password){copyText(action==="copy-password"?r.password:"*Dados do e-mail*\n\n"+formatSaved(account,r.password)+foot,$b);}else show(r.message||"Senha não localizada.",false);}).fail(function(){unlock();show("Não foi possível recuperar a senha.",false);});return;
                 }
-                if(action==="quota"){
+                if(action==="rate"){
+                    $root.find("#thx-mail-edit-quota").hide();
+                    var rate=$b.attr("data-rate")||"";
+                    $root.find("#thx-mail-edit-rate-label").text("Envios por hora de "+account+"@"+domain);
+                    $root.find("#thx-mail-edit-rate-value").val(rate).prop("disabled",rate==="");
+                    $root.find("#thx-mail-edit-rate-inherit").prop("checked",rate==="");
+                    $root.find('[data-action="save-rate"]').attr("data-account",account).attr("data-expected-rate",rate);
+                    $root.find("#thx-mail-edit-rate").show();return;
+                }
+                if(action==="cancel-rate"){$root.find("#thx-mail-edit-rate").hide();return;}
+                if(action==="save-rate"){
+                    data.rate=$root.find("#thx-mail-edit-rate-inherit").prop("checked")?"system":$root.find("#thx-mail-edit-rate-value").val();
+                    data.expectedRate=$b.attr("data-expected-rate")||"";
+                    if(data.rate!=="system"&&!/^[1-9][0-9]{0,5}$/.test(data.rate)){show("Informe um limite positivo ou use o padrão do domínio.",false);return;}
+                    if(!confirmButton($b,"rate:"+account+":"+data.rate+":"+data.expectedRate))return;
+                    action="rate";
+                }
+                else if(action==="quota"){
+                    $root.find("#thx-mail-edit-rate").hide();
                     $root.find("#thx-mail-edit-quota-label").text("Cota de "+account+"@"+domain+" (MB; 0 = ilimitada)");
                     $root.find("#thx-mail-edit-quota-value").val($b.attr("data-quota")==="unlimited"?"0":$b.attr("data-quota"));
                     $root.find('[data-action="save-quota"]').attr("data-account",account);
