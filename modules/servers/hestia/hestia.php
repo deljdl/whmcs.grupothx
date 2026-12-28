@@ -366,7 +366,7 @@ function thxHestiaMarkTerminated(#[\SensitiveParameter] array $ctx,array $state)
     }
 }
 
-function thxHestiaBind(#[\SensitiveParameter] array $ctx,array $row): void
+function thxHestiaBind(#[\SensitiveParameter] array $ctx,array $row,bool $imported=false): void
 {
     $stamp = thxHestiaCreated($row);
     $value = 'v1:'.$stamp.':'.thxHestiaMac($ctx,$stamp);
@@ -377,7 +377,7 @@ function thxHestiaBind(#[\SensitiveParameter] array $ctx,array $row): void
         $ctx['props']->save(['THX Hestia ownership v1'=>$value]);
         if ($ctx['props']->get('THX Hestia ownership v1') !== $value) throw new ThxHestiaError('Não confirmou vínculo.');
     } catch (Throwable $e) {
-        throw new ThxHestiaError('Usuário criado no Hestia, mas não foi possível persistir o vínculo WHMCS. Nenhum domínio foi criado; faça a conciliação manual.');
+        throw new ThxHestiaError($imported ? 'Não foi possível confirmar o vínculo da conta importada. Confira o serviço antes de repetir.' : 'Usuário criado no Hestia, mas não foi possível persistir o vínculo WHMCS. Nenhum domínio foi criado; faça a conciliação manual.');
     }
 }
 
@@ -471,6 +471,87 @@ function thxHestiaScheduleWebSsl(#[\SensitiveParameter] array $ctx): void
         try { logActivity($message.' Serviço #'.(int)$ctx['serviceid'].'.'); }
         catch (Throwable $e) { /* Hosting creation remains confirmed. */ }
     }
+}
+
+/**
+ * Reconcile a pre-existing imported account. This is an explicit admin-only
+ * module command, never advertised in ClientAreaAllowedFunctions and never
+ * invoked by creation, automation or usage updates.
+ */
+function hestia_AdminCustomButtonArray(): array
+{
+    return ['Vincular conta importada'=>'AdoptImportedAccount'];
+}
+
+function thxHestiaAdoptionAdmin(): int
+{
+    $id = $_SESSION['adminid'] ?? null;
+    if (!defined('ADMINAREA') || !ADMINAREA || ($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+        throw new ThxHestiaError('Ação disponível exclusivamente na administração do WHMCS.');
+    }
+    $id = thxHestiaId($id);
+    $admin = \WHMCS\Database\Capsule::table('tbladmins')->where('id',$id)->first(['id','roleid']);
+    if (!$admin || (int)$admin->roleid !== 1) throw new ThxHestiaError('Ação restrita ao administrador principal.');
+    return $id;
+}
+
+function thxHestiaAdoptionCheck(array $remote, string $package, string $domainState, ?array $web): void
+{
+    thxHestiaCreated($remote);
+    if (($remote['PACKAGE'] ?? null) !== $package || ($remote['SUSPENDED'] ?? null) !== 'no') {
+        throw new ThxHestiaError('Confira o pacote e o estado da conta importada antes de vincular.');
+    }
+    if ($domainState !== 'complete' || ($web['SUSPENDED'] ?? null) !== 'no') {
+        throw new ThxHestiaError('Domínio principal, IP ou serviços da conta importada não foram confirmados.');
+    }
+}
+
+function hestia_AdoptImportedAccount(#[\SensitiveParameter] array $params): string
+{
+    return thxHestiaRun(function () use ($params) {
+        thxHestiaAdoptionAdmin();
+        // The native admin module-action endpoint enforces its own CSRF and
+        // permission checks; the additional guard above excludes client/API calls.
+        $db = \WHMCS\Database\Capsule::class;
+        $sid = thxHestiaId($params['serviceid'] ?? null);
+        $serverid = thxHestiaId($params['serverid'] ?? null);
+        $pid = thxHestiaId($params['pid'] ?? null);
+        $changed = $db::connection()->transaction(function () use ($db,$sid,$serverid,$pid,$params) {
+            // Serialize adoption on the target server and ensure that saved
+            // service assignment cannot change while the binding is persisted.
+            $server = $db::table('tblservers')->where('id',$serverid)->lockForUpdate()->first(['id','type','disabled']);
+            $service = $db::table('tblhosting')->where('id',$sid)->lockForUpdate()->first(['id','domainstatus','server','packageid']);
+            $product = $db::table('tblproducts')->where('id',$pid)->first(['id','servertype']);
+            if (!$server || $server->type !== 'hestia' || thxHestiaOn($server->disabled)
+                || !$service || $service->domainstatus !== 'Active' || (int)$service->server !== $serverid
+                || (int)$service->packageid !== $pid || !$product || $product->servertype !== 'hestia') {
+                throw new ThxHestiaError('Salve primeiro a atribuição do serviço ativo ao produto e servidor Hestia corretos.');
+            }
+            $ctx = thxHestiaContext($params);
+            $duplicate = $db::table('tblhosting')->where('server',$serverid)->where('id','<>',$sid)
+                ->where(function ($query) use ($ctx) {
+                    $query->where('username',$ctx['username'])->orWhere('domain',$ctx['domain']);
+                })->exists();
+            if ($duplicate) throw new ThxHestiaError('Outro serviço WHMCS já usa esse usuário ou domínio no servidor. Nenhum vínculo foi gravado.');
+            [$package,$ip] = thxHestiaPackageOptions($params,$ctx);
+            $binding = thxHestiaBindingState($ctx);
+            $row = thxHestiaRemoteUser($ctx);
+            if ($row === null) throw new ThxHestiaError('Conta importada não localizada no servidor atribuído.');
+            if ($binding !== null) {
+                if ($binding['terminated']) throw new ThxHestiaError('Vínculo encerrado anteriormente; revisão manual necessária.');
+                thxHestiaAssertOwned($ctx,$row);
+                return false; // already bound to this exact service, no change
+            }
+            thxHestiaAdoptionCheck($row,$package,thxHestiaDomainState($ctx,$row,$ip),thxHestiaDomain($ctx,'v-list-web-domain'));
+            thxHestiaBind($ctx,$row,true);
+            thxHestiaAssertOwned($ctx,$row);
+            return true;
+        });
+        if ($changed && function_exists('logActivity')) {
+            try { logActivity('THX Hestia: vinculada conta importada ao serviço #'.$sid.' (sem provisionamento ou alteração financeira).'); }
+            catch (Throwable $ignored) {}
+        }
+    });
 }
 
 function hestia_CreateAccount(#[\SensitiveParameter] array $params): string
