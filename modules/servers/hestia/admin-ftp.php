@@ -10,11 +10,13 @@ function thxHestiaFtpSuffix($value,string $user): string
 }
 function thxHestiaFtpPath($value): string
 {
-    if (!is_string($value)) throw new ThxHestiaError('Informe um diretório dentro de public_html.');
+    if (!is_string($value) || strlen($value)>160 || $value==='') throw new ThxHestiaError('Informe um diretório do domínio.');
+    // A single / explicitly selects the domain directory; the default is public_html.
+    if ($value==='/') return '/';
     $value=trim($value,'/');
-    if (strlen($value)>160 || !preg_match('~^public_html(?:/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63})*$~D',$value)
+    if (!preg_match('~^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}(?:/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63})*$~D',$value)
         || in_array('..',explode('/',$value),true)) {
-        throw new ThxHestiaError('Diretório inválido. Use public_html ou uma subpasta, sem caminhos absolutos ou ..');
+        throw new ThxHestiaError('Use /, public_html ou uma pasta relativa ao domínio, sem .. ou espaços.');
     }
     return '/'.$value;
 }
@@ -54,7 +56,7 @@ function thxHestiaFtpAction(#[\SensitiveParameter] array $ctx, array $post): arr
         $name=$ctx['username'].'_'.$suffix;
         $path=thxHestiaFtpPath($post['path']??null);
         if (isset($before[$name])) throw new ThxHestiaError('Conta FTP já existe.');
-        $r=thxHestiaTransport($ctx,'v-add-web-domain-ftp',[$ctx['username'],$ctx['domain'],$suffix,$password,ltrim($path,'/')],false);
+        $r=thxHestiaTransport($ctx,'v-add-web-domain-ftp',[$ctx['username'],$ctx['domain'],$suffix,$password,$path==='/'?'/':ltrim($path,'/')],false);
     } else {
         $name=$post['name']??null;
         if (!is_string($name) || !isset($before[$name]) || ($post['confirm']??null)!==$name) throw new ThxHestiaError('Confirme a conta FTP existente.');
@@ -109,7 +111,7 @@ function thxHestiaAdminFtpPage(int $id,object $admin): void
             <div class="well well-sm">
                 <h4>Criar conta FTP</h4>
                 <div class="form-group"><label>Usuário</label><div class="input-group"><span class="input-group-addon"><?=$esc($ctx['username'])?>_</span><input type="text" class="form-control" id="thx-ftp-name" maxlength="<?=max(0,31-strlen($ctx['username']))?>" autocomplete="off"></div></div>
-                <div class="form-group"><label>Diretório relativo ao domínio</label><input type="text" class="form-control" id="thx-ftp-path" value="public_html" maxlength="160" autocomplete="off"><small>Ex.: public_html ou public_html/deploy. O usuário fica isolado nessa pasta.</small></div>
+                <div class="form-group"><label>Diretório relativo ao domínio</label><input type="text" class="form-control" id="thx-ftp-path" value="public_html" maxlength="160" autocomplete="off"><small>Ex.: public_html (raiz pública), public_html/deploy ou /teste. Use / somente para dar acesso à pasta inteira do domínio.</small></div>
                 <button type="button" class="btn btn-success" data-action="create">Criar conta</button>
             </div>
         </div>

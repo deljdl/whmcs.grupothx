@@ -303,7 +303,7 @@ function thxHestiaRemoteUser(#[\SensitiveParameter] array $ctx): ?array
     if ($r === null) return null;
     // Whitelist the attributes actually required; never expose e.g. RKEY/2FA.
     return array_intersect_key($r,array_flip(['ROLE','DATE','TIME','PACKAGE','CONTACT','SUSPENDED',
-        'WEB_DOMAINS','DNS_DOMAINS','MAIL_DOMAINS']));
+        'WEB_DOMAINS','DNS_DOMAINS','MAIL_DOMAINS','U_DISK','DISK_QUOTA']));
 }
 
 function thxHestiaCreated(array $row): string
