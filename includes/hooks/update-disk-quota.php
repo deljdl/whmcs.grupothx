@@ -20,11 +20,15 @@ add_hook('AdminAreaHeaderOutput', 1, function($vars)
         return;
     }
 
-    if (!thxServicoUsaCpanel($idServico)) {
+    $hestiaDisk = Capsule::table('tblhosting as h')->join('tblproducts as p','p.id','=','h.packageid')->join('tblservers as s','s.id','=','h.server')->where('h.id',$idServico)->where('p.servertype','hestia')->where('s.type','hestia')->exists();
+    if ($hestiaDisk) {
+        $admin=getLoggedAdmin();
+        if (!$admin || (int)($admin->roleid ?? 0)!==1) return;
+    } elseif (!thxServicoUsaCpanel($idServico)) {
         return;
     }
 
-    $hospedagem = getDadosHospedagemById($idServico);
+    $hospedagem = $hestiaDisk ? null : getDadosHospedagemById($idServico);
 
     $textoBotao = '<i class="fas fa-hdd"></i>';
     $titleBotao = 'Gerenciar Espaço em Disco';

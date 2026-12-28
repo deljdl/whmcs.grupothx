@@ -26,6 +26,14 @@ elseif (isset($_GET['id']))
 
 
 
+$hestiaDisk = Capsule::table('tblhosting as h')->join('tblproducts as p','p.id','=','h.packageid')->join('tblservers as s','s.id','=','h.server')->where('h.id',$idServico)->where('p.servertype','hestia')->where('s.type','hestia')->exists();
+if ($hestiaDisk) {
+    if (!$admin || (int)($admin->roleid ?? 0)!==1) { http_response_code(403); exit('Acesso administrativo necessário.'); }
+    require_once '../modules/servers/hestia/admin-disk.php';
+    thxHestiaAdminDiskPage($idServico,$admin);
+    exit;
+}
+
 if (!thxServicoUsaCpanel($idServico)) {
     http_response_code(400);
     exit('Recurso exclusivo para serviços cPanel.');

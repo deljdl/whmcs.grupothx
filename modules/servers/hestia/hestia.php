@@ -184,6 +184,9 @@ function thxHestiaTransport(#[\SensitiveParameter] array $ctx, string $command,
         'v-add-mail-account'=>[5,false], 'v-delete-mail-account'=>[3,false],
         'v-change-mail-account-password'=>[4,false], 'v-change-mail-account-quota'=>[4,false],
         'v-change-mail-account-rate-limit'=>[4,false],
+        'v-add-web-domain-ftp'=>[5,false], 'v-change-web-domain-ftp-password'=>[4,false],
+        'v-list-databases'=>[2,true], 'v-add-database'=>[5,false],
+        'v-change-database-password'=>[3,false], 'v-delete-database'=>[2,false],
     ];
     if (($allowed[$command] ?? null) !== [count($args),$json]) {
         throw new ThxHestiaError('Comando API não autorizado pelo módulo.');
@@ -267,7 +270,7 @@ function thxHestiaTransport(#[\SensitiveParameter] array $ctx, string $command,
     }
     try { $data = json_decode($body,true,512,JSON_THROW_ON_ERROR); }
     catch (Throwable $e) { throw new ThxHestiaError('Consulta Hestia retornou JSON inválido.'); }
-    if (!is_array($data) || (array_is_list($data) && !($command === 'v-list-mail-accounts' && ($data === [] || str_starts_with(ltrim($body),'{'))))) throw new ThxHestiaError('Consulta Hestia retornou estrutura inválida.');
+    if (!is_array($data) || (array_is_list($data) && !(($command === 'v-list-mail-accounts' && ($data === [] || str_starts_with(ltrim($body),'{'))) || ($command === 'v-list-databases' && $data === [])))) throw new ThxHestiaError('Consulta Hestia retornou estrutura inválida.');
     return ['code'=>0,'status'=>$status,'data'=>$data];
 }
 
