@@ -220,7 +220,7 @@ function thxHestiaClientRender(int $id): string
         <div><h3>Gerenciar hospedagem</h3><p class="thx-muted"><?=$esc($ctx['domain'])?></p></div>
         <div class="thx-panel-link">
           <a href="<?=$esc($panelUrl)?>" class="btn btn-primary thx-button" target="_blank" rel="noopener noreferrer" title="Acessar o painel de controle"><i class="fas fa-sign-in-alt" aria-hidden="true"></i> Painel de controle</a>
-          <small class="thx-muted">Acessar o painel diretamente é por sua livre e espontânea coragem.</small>
+          <small class="thx-muted">Atenção: alterações no painel podem afetar o funcionamento da hospedagem. Faça apenas o que conhece.</small>
         </div>
       </div>
       <div id="thx-client-result" role="status" aria-live="polite">
