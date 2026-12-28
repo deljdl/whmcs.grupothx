@@ -25,7 +25,7 @@ function thxHestiaQuotaRead(#[\SensitiveParameter] array $ctx): array
     if ($mb!=='unlimited' && (!is_string($mb)||!preg_match('/^[1-9][0-9]{0,8}$/D',$mb))) throw new ThxHestiaError('Limite Hestia inválido.');
     $expected=$mb==='unlimited'?0:(int)$mb*1024;
     if ((int)$q['SOFT_KIB']!==$expected || (int)$q['HARD_KIB']!==$expected) throw new ThxHestiaError('Limite do kernel diverge da cota configurada.');
-    return array_intersect_key($q,array_flip(['PACKAGE','DATE','TIME','DISK_QUOTA','BASE_QUOTA_MB','U_DISK','USED_KIB','SOFT_KIB','HARD_KIB','ENFORCED']));
+    return array_intersect_key($q,array_flip(['PACKAGE','DATE','TIME','DISK_QUOTA','BASE_QUOTA_MB','U_DISK','USED_KIB','SOFT_KIB','HARD_KIB','ENFORCED','INDIVIDUAL_BASE_SUPPORTED']));
 }
 function thxHestiaQuotaSet(#[\SensitiveParameter] array $ctx,array $before,string $target): array
 {

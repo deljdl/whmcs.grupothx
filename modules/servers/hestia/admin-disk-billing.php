@@ -25,6 +25,29 @@ function thxHestiaDiskWrite(string $path,array $data): void
         if (!chmod($tmp,0600)||file_put_contents($tmp,$json,LOCK_EX)!==strlen($json)||!rename($tmp,$path)) throw new ThxHestiaError('Falha ao gravar histórico.');
     }finally{if(is_file($tmp))@unlink($tmp);}
 }
+// Individual base is owned by the WHMCS service, not by the shared native package.
+function thxHestiaDiskBase(int $id,array $ctx,array $q): ?int
+{
+    $base=thxHestiaQuotaBase($q);
+    if ($base!==null) return $base;
+    if (($q['INDIVIDUAL_BASE_SUPPORTED']??null)!=='yes') throw new ThxHestiaError('Atualize o Monitor do servidor antes de definir a cota individual.');
+    $path=thxHestiaDiskHistoryPath($id);
+    if (file_exists($path.'.pending')) throw new ThxHestiaError('Inicialização pendente de conciliação. Não repita.');
+    if (!is_file($path)) return null;
+    if (filesize($path)>4*1024*1024) throw new ThxHestiaError('Histórico de espaço necessita revisão.');
+    $history=json_decode(file_get_contents($path),true,32,JSON_THROW_ON_ERROR);
+    $individual=$history['hestia_individual_base']??null;
+    $stamp=thxHestiaBinding($ctx);
+    if (!is_array($individual)||!is_string($stamp)||($individual['stamp']??null)!==$stamp
+        || ($individual['serverid']??null)!==$ctx['serverid']||($individual['username']??null)!==$ctx['username']
+        || ($individual['package']??null)!==$q['PACKAGE']|| !is_int($individual['gb']??null)
+        || $individual['gb']<1||$individual['gb']>99999
+        || (int)($history['serviceid']??0)!==$id) {
+        throw new ThxHestiaError('Histórico anterior ou vínculo divergente. Concilie antes de definir a cota inicial.');
+    }
+    return $individual['gb'];
+}
+
 function thxHestiaDiskHistory(int $id,object $servico,object $produto,object $admin,array $q,int $base): array
 {
     $path=thxHestiaDiskHistoryPath($id);
@@ -55,6 +78,49 @@ function thxHestiaDiskHistory(int $id,object $servico,object $produto,object $ad
     }
     return $history;
 }
+function thxHestiaDiskInitializeIndividual(int $id,object $admin,array $post,array $ctx,array $q,string $path): array
+{
+    if (file_exists($path)||file_exists($path.'.pending')||$q['DISK_QUOTA']!=='unlimited'||thxHestiaQuotaBase($q)!==null||($q['INDIVIDUAL_BASE_SUPPORTED']??null)!=='yes') {
+        throw new ThxHestiaError('Cota já definida ou histórico existente. Reabra o módulo.');
+    }
+    $gb=filter_var($post['gb']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1,'max_range'=>99999]]);
+    if($gb===false||$gb*1000*1024<max((int)$q['USED_KIB'],(int)$q['U_DISK']*1024)) {
+        throw new ThxHestiaError('Informe uma cota em GB inteiros maior ou igual ao espaço ocupado.');
+    }
+    $stamp=thxHestiaBinding($ctx);
+    if(!is_string($stamp))throw new ThxHestiaError('Vínculo de propriedade não confirmado.');
+    $db=\WHMCS\Database\Capsule::class;
+    $pending=false;
+    try{
+        $amount=$db::connection()->transaction(function()use($id,$admin,$ctx,$q,$path,$gb,$stamp,$db,&$pending){
+            $svc=$db::table('tblhosting')->where('id',$id)->lockForUpdate()->first();
+            if(!$svc||(int)$svc->server!==$ctx['serverid']||(int)$svc->packageid!==$ctx['pid']||$svc->username!==$ctx['username']||$svc->domainstatus!=='Active')throw new ThxHestiaError('Serviço alterado desde a consulta.');
+            $product=$db::table('tblproducts')->where('id',$svc->packageid)->first();
+            if(!$product||$product->servertype!=='hestia')throw new ThxHestiaError('Produto Hestia não encontrado.');
+            $amount=(float)$svc->amount;
+            $now=date('Y-m-d H:i:s');
+            $entry=['id'=>bin2hex(random_bytes(12)),'date'=>$now,'admin'=>$admin->username,'reason'=>'Snapshot Inicial',
+                'plan'=>$product->name,'cpanel_package'=>$q['PACKAGE'],'gb_change'=>0,'gb_before'=>$gb,'gb_after'=>$gb,
+                'price_change'=>0,'price_before'=>$amount,'price_after'=>$amount];
+            $individual=['gb'=>$gb,'serverid'=>$ctx['serverid'],'username'=>$ctx['username'],'stamp'=>$stamp,'package'=>$q['PACKAGE']];
+            $history=['serviceid'=>$id,'plan'=>$product->name,'cpanel_package'=>$q['PACKAGE'],'created'=>$now,'updated'=>$now,
+                'hestia_individual_base'=>$individual,'history'=>[$entry]];
+            thxHestiaDiskWrite($path.'.pending',['serviceid'=>$id,'serverid'=>$ctx['serverid'],'binding'=>$stamp,'entry'=>$entry,'initial_history'=>$history]);
+            $pending=true;
+            $after=thxHestiaQuotaSet($ctx,$q,(string)($gb*1000));
+            if($after['BASE_QUOTA_MB']!==$q['BASE_QUOTA_MB'])throw new ThxHestiaError('Pacote alterado durante a inicialização.');
+            thxHestiaDiskWrite($path,$history);
+            // No WHMCS price update: this is the already contracted allowance.
+            return $amount;
+        });
+        if(!unlink($path.'.pending'))throw new ThxHestiaError('Cota aplicada; registro pendente requer revisão.');
+        return ['success'=>true,'amount'=>$amount,'message'=>'Cota inicial aplicada sem alterar a cobrança. Reabra o módulo.'];
+    }catch(Throwable $e){
+        if(!$pending)throw $e;
+        throw new ThxHestiaError('Inicialização pendente de conciliação. Nenhuma cobrança alterada; não repita.');
+    }
+}
+
 function thxHestiaDiskMonths(string $cycle): int
 {
     $months=['Monthly'=>1,'Quarterly'=>3,'Semi-Annually'=>6,'Annually'=>12,'Biennially'=>24,'Triennially'=>36];
@@ -74,11 +140,14 @@ function thxHestiaDiskPost(int $id,object $admin,array $post): array
     return thxHestiaAdminLocked($first,function()use($id,$admin,$post){
         $ctx=thxHestiaAdminServiceContext($id);
         $q=thxHestiaQuotaRead($ctx);
-        $base=thxHestiaQuotaBase($q);
-        if ($base===null) throw new ThxHestiaError('Configure um pacote Hestia com quota base finita.');
+        $base=thxHestiaDiskBase($id,$ctx,$q);
         if (!is_string($post['expected_mb']??null)||$post['expected_mb']!==$q['DISK_QUOTA']) throw new ThxHestiaError('A cota foi alterada. Reabra o módulo.');
         $path=thxHestiaDiskHistoryPath($id);
         if (file_exists($path.'.pending')) throw new ThxHestiaError('Conciliação pendente; nenhuma alteração executada.');
+        if (($post['action']??'')==='initialize_individual') {
+            return thxHestiaDiskInitializeIndividual($id,$admin,$post,$ctx,$q,$path);
+        }
+        if ($base===null) throw new ThxHestiaError('Defina primeiro a cota inicial desta conta.');
         $db=\WHMCS\Database\Capsule::class;
         $connection=$db::connection();
         $now=date('Y-m-d H:i:s');
@@ -151,24 +220,31 @@ function thxHestiaDiskPost(int $id,object $admin,array $post): array
     });
 }
 
-function thxHestiaDiskInitialPage(int $id,array $q,int $base): void
+function thxHestiaDiskInitialPage(int $id,array $q,?int $base): void
 {
     if(!is_string($_SESSION['thx_hestia_disk_csrf'][$id]??null))$_SESSION['thx_hestia_disk_csrf'][$id]=bin2hex(random_bytes(32));
     $esc=static fn($v)=>htmlspecialchars((string)$v,ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8');
     $current=$q['DISK_QUOTA']==='unlimited'?'Ilimitado':number_format((int)$q['DISK_QUOTA']/1000,2,',','.').' GB';
     ?>
     <div id="thxHestiaDiskInit" data-token="<?=$esc($_SESSION['thx_hestia_disk_csrf'][$id])?>" data-expected="<?=$esc($q['DISK_QUOTA'])?>">
+      <?php if($base===null): ?>
+      <div class="alert alert-info">Defina o espaço contratado para esta conta. O pacote compartilhado permanece ilimitado e o valor recorrente não muda. Esta será a base para os próximos upgrades.</div>
+      <div class="form-group"><label for="thxInitialGb">Cota inicial (GB)</label><input type="number" min="<?=max(1,(int)ceil(max((int)$q['USED_KIB'],(int)$q['U_DISK']*1024)/1024000))?>" max="99999" step="1" class="form-control" id="thxInitialGb" style="max-width:180px" required></div>
+      <?php else: ?>
       <div class="alert alert-info">Pacote <?=$esc($q['PACKAGE'])?>: <?=$base?> GB de base. Cota atual: <?=$esc($current)?>. A inicialização aplica somente o limite do plano, sem cobrança adicional.</div>
+      <?php endif; ?>
       <button type="button" class="btn btn-success" id="thxInitQuota">Aplicar cota base</button>
       <div id="thxInitQuotaResult" role="status"></div>
     </div>
     <script>
     (function($){
       var root=$("#thxHestiaDiskInit"),btn=root.find("#thxInitQuota"),msg=root.find("#thxInitQuotaResult");
+      root.find("#thxInitialGb").on("input",function(){btn.data("confirm",false).text("Aplicar cota base");});
       btn.on("click",function(){
+        var input=root.find("#thxInitialGb");if(input.length&&!input[0].reportValidity())return;
         if(!btn.data("confirm")){btn.data("confirm",true).text("Confirma?");return;}
         btn.prop("disabled",true);
-        $.ajax({url:"update-disk-quota-core.php",type:"POST",dataType:"json",data:{id:<?=$id?>,action:"initialize",csrf:root.attr("data-token"),expected_mb:root.attr("data-expected")}})
+        $.ajax({url:"update-disk-quota-core.php",type:"POST",dataType:"json",data:{id:<?=$id?>,action:input.length?"initialize_individual":"initialize",gb:input.length?input.val():null,csrf:root.attr("data-token"),expected_mb:root.attr("data-expected")}})
         .done(function(r){msg.attr("class","alert alert-"+(r.success?"success":"danger")).text(r.message||"Operação não confirmada.");if(!r.success)btn.prop("disabled",false).data("confirm",false).text("Aplicar cota base");})
         .fail(function(){msg.attr("class","alert alert-danger").text("Resultado incerto. Reabra o módulo e confira antes de repetir.");});
       });

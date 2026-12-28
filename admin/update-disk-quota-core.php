@@ -43,15 +43,19 @@ if ($hestiaDisk) {
     try {
         $hestiaCtx=thxHestiaAdminServiceContext($idServico);
         $hestiaQ=thxHestiaQuotaRead($hestiaCtx);
-        $hestiaBase=thxHestiaQuotaBase($hestiaQ);
+        $hestiaBase=thxHestiaDiskBase($idServico,$hestiaCtx,$hestiaQ);
     } catch(Throwable $e) {
         thxHestiaAdminDiskPage($idServico,$admin);
         echo '<p class="text-muted">Cota real indisponível: '.htmlspecialchars($e instanceof ThxHestiaError?$e->getMessage():'verificação pendente.',ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8').'</p>';
         exit;
     }
     if ($hestiaBase===null) {
-        thxHestiaAdminDiskPage($idServico,$admin);
-        echo '<p class="text-warning">Configure uma quota finita no pacote Hestia antes de habilitar cobrança.</p>';
+        if ($hestiaQ['DISK_QUOTA']==='unlimited') {
+            thxHestiaDiskInitialPage($idServico,$hestiaQ,null);
+        } else {
+            thxHestiaAdminDiskPage($idServico,$admin);
+            echo '<p class="text-warning">Cota já finita sem histórico individual. Concilie antes de alterar a cobrança.</p>';
+        }
         exit;
     }
 }
