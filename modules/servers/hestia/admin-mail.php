@@ -213,7 +213,16 @@ function thxHestiaAdminMailPage(int $id,object $admin): void
         ?>
         <div id="thx-hestia-mail" data-url="<?=$esc($endpoint)?>" data-token="<?=$esc($_SESSION['thx_hestia_mail_csrf'])?>" data-domain="<?=$esc($ctx['domain'])?>">
             <div id="thx-mail-result" role="status" style="white-space:pre-wrap;overflow-wrap:anywhere"></div>
-            <button type="button" class="btn btn-default btn-sm" id="thx-mail-copy-result" data-action="copy-result" style="display:none;margin-bottom:10px"><i class="fa fa-copy"></i> Copiar resultado</button>
+            <div id="thx-mail-whats" style="display:none;margin:10px 0">
+                <pre id="thx-mail-whats-text" style="white-space:pre-wrap;overflow-wrap:anywhere;margin-bottom:6px"></pre>
+                <button type="button" class="btn btn-success btn-sm" id="thx-mail-copy-result" data-action="copy-result"><i class="fa fa-whatsapp"></i> Copiar WhatsApp</button>
+            </div>
+            <div id="thx-mail-edit-quota" class="well well-sm" style="display:none">
+                <label id="thx-mail-edit-quota-label" for="thx-mail-edit-quota-value">Cota (MB; 0 = ilimitada)</label>
+                <input type="number" min="0" step="1" class="form-control input-sm" id="thx-mail-edit-quota-value" style="display:inline-block;width:120px">
+                <button type="button" class="btn btn-success btn-sm" data-action="save-quota">Salvar Cota</button>
+                <button type="button" class="btn btn-default btn-sm" data-action="cancel-quota">Cancelar</button>
+            </div>
             <div id="thx-mail-list">
                 <div class="row">
                     <div class="col-md-6"><h4 style="margin-top:0"><?=count($list)?> contas de e-mail <small><?=$esc($ctx['domain'])?> · HestiaCP</small></h4></div>
@@ -286,16 +295,30 @@ function thxHestiaAdminMailPage(int $id,object $admin): void
             function show(msg,ok){$root.find("#thx-mail-result").attr("class","alert alert-"+(ok?"success":"danger")).text(msg);}
             function lock(){busy=true;$root.find("button").prop("disabled",true);}
             function unlock(){busy=false;$root.find("button").prop("disabled",false);}
-            function refresh(message,ok){$.get(url).done(function(html){
+            function putWhats($scope,whats){
+                $scope.find("#thx-mail-whats-text").text(whats||"");
+                $scope.find("#thx-mail-whats").toggle(Boolean(whats));
+            }
+            function refresh(message,ok,whats){$.get(url).done(function(html){
                 var $body=$root.parent();$body.html(html);
-                if(message){$body.find("#thx-mail-result").attr("class","alert alert-"+(ok?"success":"warning")).text(message);$body.find("#thx-mail-copy-result").show();}
-            }).fail(function(){show((message?message+"\n":"")+"Não foi possível atualizar a lista. Confira o estado antes de repetir.",false);unlock();});}
+                if(message)$body.find("#thx-mail-result").attr("class","alert alert-"+(ok?"success":"warning")).text(message);
+                putWhats($body,whats);
+            }).fail(function(){show((message?message+"\n":"")+"Não foi possível atualizar a lista. Confira o estado antes de repetir.",false);putWhats($root,whats);unlock();});}
+            function confirmButton($b,key,label){
+                var old=$b.data("thx-confirm");
+                function reset(state){clearTimeout(state.timer);$b.attr("class",state.classes).html(state.html).removeData("thx-confirm");}
+                if(old){var same=old.key===key;reset(old);if(same)return true;}
+                var state={key:key,classes:$b.attr("class"),html:$b.html()};
+                $b.removeClass("btn-primary btn-danger btn-success btn-default btn-info").addClass("btn-warning").text(label||"Confirma?");
+                state.timer=setTimeout(function(){if($b.data("thx-confirm")===state)reset(state);},5000);
+                $b.data("thx-confirm",state);return false;
+            }
             function api(action,account,extra){
                 return $.ajax({url:url,type:"POST",data:$.extend({action:action,account:account,csrf:token},extra||{}),dataType:"json"});
             }
             function copyText(text,$b){
                 function feedback(){var old=$b.html();$b.text("Copiado!");setTimeout(function(){$b.html(old);},2000);}
-                function fallback(){var t=$("<textarea>").css({position:"fixed",top:"0",left:"0",opacity:"0"}).val(text).appendTo("body");t[0].select();var ok=false;try{ok=document.execCommand("copy");}catch(e){}t.remove();if(ok)feedback();else show(text,true);}
+                function fallback(){var t=$("<textarea>").css({position:"fixed",top:"0",left:"0",opacity:"0"}).val(text).appendTo("body");t[0].select();var ok=false;try{ok=document.execCommand("copy");}catch(e){}t.remove();if(ok)feedback();else putWhats($root,text);}
                 if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(feedback,fallback);}else fallback();
             }
             function visibleRows(){return $root.find("tbody tr:visible");}
@@ -308,14 +331,14 @@ function thxHestiaAdminMailPage(int $id,object $admin): void
                 lock();var i=0,lines=[],passwords=[],failed=0;
                 function next(){
                     if(i>=accounts.length){
-                        done(lines,passwords,failed);return;
+                        done(lines,passwords,failed,accounts.length-failed);return;
                     }
                     var account=accounts[i++];show("Processando "+i+" de "+accounts.length+"...",true);
                     var data=$.extend({},extra||{});
                     if(action==="delete")data.confirm=account+"@"+domain;
                     api(action,account,data).done(function(r){
                         if(r.success){
-                            lines.push(account+": "+r.message);
+                            if(String(r.message||"").includes("ATENÇÃO"))lines.push(account+": "+r.message);
                             if(r.password)passwords.push(formatSaved(account.split("@")[0],r.password));
                         }else{failed++;lines.push(account+": "+(r.message||"Falhou"));}
                         next();
@@ -328,7 +351,7 @@ function thxHestiaAdminMailPage(int $id,object $admin): void
             $root.on("click","button[data-action]",function(){
                 if(busy)return;
                 var $b=$(this), action=$b.attr("data-action"), account=$b.attr("data-account")||"", data={};
-                if(action==="copy-result"){copyText($root.find("#thx-mail-result").text(),$b);return;}
+                if(action==="copy-result"){copyText($root.find("#thx-mail-whats-text").text(),$b);return;}
                 if(action==="refresh"){lock();refresh();return;}
                 if(action==="show-create"){$root.find("#thx-mail-list").hide();$root.find("#thx-mail-new-panel").show();return;}
                 if(action==="cancel-create"){$root.find("#thx-mail-new-panel").hide();$root.find("#thx-mail-list").show();return;}
@@ -345,24 +368,41 @@ function thxHestiaAdminMailPage(int $id,object $admin): void
                 }
                 if(action==="create-batch"){
                     var names=Array.from(new Set($root.find("#thx-mail-new").val().split(/\r?\n/).map(function(v){return v.trim().toLowerCase();}).filter(Boolean)));
-                    batch("create",names,{quota:$root.find("#thx-mail-quota").val()},function(lines,passwords,failed){refresh(lines.join("\n")+(passwords.length?"\n\n"+passwords.join("\n")+foot:""),!failed);});return;
+                    batch("create",names,{quota:$root.find("#thx-mail-quota").val()},function(lines,passwords,failed,ok){refresh(ok+" conta(s) criada(s)."+(lines.length?"\n"+lines.join("\n"):""),!failed,passwords.length?passwords.join("\n")+foot:"");});return;
                 }
                 if(action==="password-batch"||action==="delete-batch"){
                     var names=selected();if(!names.length){show("Selecione ao menos uma conta.",false);return;}
-                    if(!confirm((action==="password-batch"?"Gerar novas senhas para ":"Excluir DEFINITIVAMENTE mensagens e caixas de ")+names.length+" conta(s)?"))return;
-                    batch(action==="password-batch"?"password":"delete",names,{},function(lines,passwords,failed){refresh(lines.join("\n")+(passwords.length?"\n\n"+passwords.join("\n")+foot:""),!failed);});return;
+                    if(!confirmButton($b,action+":"+JSON.stringify(names),action==="password-batch"?"Confirma alterar "+names.length+" senhas?":"Confirma excluir "+names.length+" caixas e mensagens?"))return;
+                    batch(action==="password-batch"?"password":"delete",names,{},function(lines,passwords,failed,ok){refresh(ok+" conta(s) processada(s)."+(lines.length?"\n"+lines.join("\n"):""),!failed,passwords.length?passwords.join("\n")+foot:"");});return;
                 }
                 if(action==="copy-message"||action==="copy-password"){
                     lock();api("copy",account).done(function(r){unlock();if(r.success&&r.password){copyText(action==="copy-password"?r.password:"*Dados do e-mail*\n\n"+formatSaved(account,r.password)+foot,$b);}else show(r.message||"Senha não localizada.",false);}).fail(function(){unlock();show("Não foi possível recuperar a senha.",false);});return;
                 }
-                if(action==="password"){if(!confirm("Gerar nova senha para "+account+"@"+domain+"?"))return;}
-                else if(action==="quota"){var v=prompt("Cota em MB (0 = ilimitada)",$b.attr("data-quota")==="unlimited"?"0":$b.attr("data-quota"));if(v===null)return;data.quota=v;}
-                else if(action==="delete"){var c=prompt("Excluir a caixa e suas mensagens é irreversível. Digite "+account+"@"+domain);if(c!==account+"@"+domain)return;data.confirm=c;}
-                else if(action==="block"){var rate=$b.attr("data-rate")||"";if(!confirm("Bloquear somente o envio?"+(rate?" O limite individual "+rate+" será substituído; a liberação retoma o padrão.":"")))return;data.confirmRate=rate;}
-                else if(action==="unblock"){if(!confirm("Liberar envio com o limite padrão?"))return;}
-                else if(action==="test"){if(!confirm("Enviar uma mensagem de teste para deljdl+test@gmail.com?"))return;}
+                if(action==="quota"){
+                    $root.find("#thx-mail-edit-quota-label").text("Cota de "+account+"@"+domain+" (MB; 0 = ilimitada)");
+                    $root.find("#thx-mail-edit-quota-value").val($b.attr("data-quota")==="unlimited"?"0":$b.attr("data-quota"));
+                    $root.find('[data-action="save-quota"]').attr("data-account",account);
+                    $root.find("#thx-mail-edit-quota").show();
+                    return;
+                }
+                if(action==="cancel-quota"){$root.find("#thx-mail-edit-quota").hide();return;}
+                if(action==="save-quota"){
+                    data.quota=$root.find("#thx-mail-edit-quota-value").val();
+                    if(!/^(0|[1-9][0-9]{0,7})$/.test(data.quota)){show("Informe uma cota válida em MB.",false);return;}
+                    if(!confirmButton($b,"quota:"+account+":"+data.quota,"Confirma cota?"))return;
+                    action="quota";
+                }
+                else if(action==="password"){if(!confirmButton($b,"password:"+account,"Confirma?"))return;}
+                else if(action==="delete"){if(!confirmButton($b,"delete:"+account,"Confirma excluir caixa e mensagens?"))return;data.confirm=account+"@"+domain;}
+                else if(action==="block"){
+                    var rate=$b.attr("data-rate")||"";
+                    if(!confirmButton($b,"block:"+account+":"+rate,rate?"Confirma substituir limite "+rate+"?":"Confirma bloquear envio?"))return;
+                    data.confirmRate=rate;
+                }
+                else if(action==="unblock"){if(!confirmButton($b,"unblock:"+account,"Confirma liberar (limite padrão)?"))return;}
+                else if(action==="test"){if(!confirmButton($b,"test:"+account,"Confirma teste para deljdl+test@gmail.com?"))return;}
                 lock();api(action,account,data).done(function(r){
-                    if(r.success)refresh(r.message+(r.password?"\n"+formatSaved(account,r.password)+foot:""),true);
+                    if(r.success)refresh(r.message,true,r.password?formatSaved(account,r.password)+foot:"");
                     else {show(r.message||"Operação não confirmada.",false);unlock();}
                 }).fail(function(){show("Resultado não confirmado. Atualize a lista antes de repetir.",false);unlock();});
             });
