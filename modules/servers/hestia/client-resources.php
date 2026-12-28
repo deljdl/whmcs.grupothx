@@ -285,7 +285,7 @@ function thxHestiaClientRender(int $id): string
           <div class="thx-field"><label for="thx-ftp-name">Usuário FTP</label><div class="thx-input"><span><?=$esc($ctx['username'])?>_</span><input id="thx-ftp-name" class="form-control" name="name" required autocomplete="off" maxlength="<?=max(0,31-strlen($ctx['username']))?>" placeholder="deploy"></div></div>
           <div class="thx-field"><label for="thx-ftp-path">Diretório</label><div class="thx-input"><select id="thx-ftp-path" class="form-control" name="path" title="Pasta relativa ao domínio"><option value="/">Raiz do domínio</option><option value="public_html">public_html</option></select></div></div>
           <button type="submit" class="btn btn-primary thx-button" title="Criar uma conta FTP restrita ao diretório escolhido">Criar conta</button></div>
-          <p class="thx-muted">O acesso fica restrito à pasta escolhida. Para outras pastas, fale com o suporte.</p></form></div>
+          <p class="thx-muted">Diretório remoto FTP: <code id="thx-ftp-remote-preview" data-prefix="<?=$esc($ctx['username'])?>_">/home/<?=$esc($ctx['username'])?>_…/</code><br>O acesso fica restrito à pasta escolhida. Para outras pastas, fale com o suporte.</p></form></div>
           <?php else: ?><p class="thx-muted">Limite de contas FTP adicionais atingido.</p><?php endif; ?>
           <?php endif; ?>
         </div>
@@ -383,6 +383,11 @@ function thxHestiaClientRender(int $id): string
       if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",installNativeTabs,{once:true});else installNativeTabs();
       if(document.readyState!=="complete")window.addEventListener("load",installNativeTabs,{once:true});
       setTimeout(installNativeTabs,500);
+      root.addEventListener("input",function(e){
+        if(e.target.id!=="thx-ftp-name")return;
+        var p=root.querySelector("#thx-ftp-remote-preview"),n=e.target.value;
+        if(p)p.textContent="/home/"+p.dataset.prefix+(/^[a-z0-9][a-z0-9_-]{0,29}$/.test(n)?n:"…")+"/";
+      });
       root.addEventListener("click",function(e){
         var configDialog=root.querySelector("#thx-mail-config-dialog"),openConfig=e.target.closest("[data-thx-mail-config-open]"),closeConfig=e.target.closest("[data-thx-mail-config-close]");
         if(openConfig&&configDialog){if(typeof configDialog.showModal==="function"){if(!configDialog.open)configDialog.showModal();}else configDialog.setAttribute("open","");return;}

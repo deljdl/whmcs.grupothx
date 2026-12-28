@@ -38,10 +38,15 @@ function thxHestiaFtpList(#[\SensitiveParameter] array $ctx): array
         if (!str_starts_with($name,$prefix) || !preg_match('/^[a-z0-9_-]{1,32}$/D',$name)
             || isset($out[$name])) throw new ThxHestiaError('Identidade de conta FTP inválida.');
         $path=$paths[$i];
-        if (strlen($path)>256 || ($path!=='' && !str_starts_with($path,'/')) || preg_match('/[\x00-\x1f\x7f]/',$path)) {
+        // Hestia stores the first FTP_PATH as originally supplied (e.g.
+        // public_html), while subsequent entries can use /public_html.
+        // Validate both representations, then compare the canonical path.
+        try {
+            $path=thxHestiaFtpPath($path===''?'/':$path);
+        } catch (ThxHestiaError $e) {
             throw new ThxHestiaError('Diretório FTP inválido na resposta.');
         }
-        $out[$name]=['path'=>$path===''?'/':$path,'remote'=>'/home/'.$name.'/'];
+        $out[$name]=['path'=>$path,'remote'=>'/home/'.$name.'/'];
     }
     return $out;
 }
@@ -122,7 +127,8 @@ function thxHestiaAdminFtpPage(int $id,object $admin): void
             <div class="well well-sm">
                 <h4>Criar conta FTP</h4>
                 <div class="form-group"><label>Usuário</label><div class="input-group"><span class="input-group-addon"><?=$esc($ctx['username'])?>_</span><input type="text" class="form-control" id="thx-ftp-name" maxlength="<?=max(0,31-strlen($ctx['username']))?>" autocomplete="off"></div></div>
-                <div class="form-group"><label>Diretório relativo ao domínio</label><input type="text" class="form-control" id="thx-ftp-path" value="/" maxlength="160" autocomplete="off"><small>/ = raiz do domínio; public_html = somente pasta pública; /teste = pasta específica. O FTP permanece isolado no diretório escolhido.</small></div>
+                <div class="form-group"><label>Diretório relativo ao domínio</label><input type="text" class="form-control" id="thx-ftp-path" value="/" maxlength="160" autocomplete="off"><small>/ = raiz do domínio (padrão); public_html = somente pasta pública; /teste = pasta específica. O FTP permanece isolado no diretório escolhido.</small></div>
+                <p class="help-block">Diretório remoto FTP: <code id="thx-ftp-remote-preview" data-prefix="<?=$esc($ctx['username'])?>_">/home/<?=$esc($ctx['username'])?>_…/</code></p>
                 <button type="button" class="btn btn-success" data-action="create">Criar conta</button>
             </div>
         </div>
@@ -137,7 +143,11 @@ function thxHestiaAdminFtpPage(int $id,object $admin): void
                 var r=rows[n], tr=$("<tr>");tr.append($("<td>").text(n),$("<td>").text(r.path),$("<td>").append($("<code>").text(r.remote)));
                 tr.append($("<td>").append($("<button>",{type:"button",class:"btn btn-default btn-xs","data-action":"password","data-name":n}).text("Nova senha").attr("title","Gerar nova senha FTP")," ",$("<button>",{type:"button",class:"btn btn-danger btn-xs","data-action":"delete","data-name":n,title:"Excluir acesso FTP, mantendo os arquivos"}).text("Excluir")));t.append(tr);
             });}
-            $root.off(".thxFtp").on("click.thxFtp","button[data-action]",function(){
+            function preview(){
+                var p=$root.find("#thx-ftp-remote-preview"),n=$root.find("#thx-ftp-name").val()||"";
+                p.text("/home/"+p.attr("data-prefix")+(/^[a-z0-9][a-z0-9_-]{0,29}$/.test(n)?n:"…")+"/");
+            }
+            $root.off(".thxFtp").on("input.thxFtp","#thx-ftp-name",preview).on("click.thxFtp","button[data-action]",function(){
                 if(busy)return;var b=$(this),a=b.attr("data-action"),name=b.attr("data-name");
                 if(a==="clear"){clear();return;}
                 if(a==="copy"){var x=$root.find("#thx-ftp-credentials textarea")[0];if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(x.value).then(function(){message("Dados copiados.",true);},function(){x.select();});}else{x.select();document.execCommand("copy");}return;}
@@ -150,7 +160,7 @@ function thxHestiaAdminFtpPage(int $id,object $admin): void
                     if(a==="delete")return;
                     var cred=["FTPS recomendado: "+r.host+" (FTP explícito sobre TLS, porta 21)","FTP simples (sem criptografia): "+r.plainhost+" (porta 21)","Usuário: "+r.login,"Senha: "+r.password,"Diretório remoto: "+r.remote].join("\n");
                     $root.find("#thx-ftp-credentials textarea").val(cred);$root.find("#thx-ftp-credentials").show();
-                    if(a==="create")$root.find("#thx-ftp-name").val("");
+                    if(a==="create"){$root.find("#thx-ftp-name").val("");$root.find("#thx-ftp-path").val("/");preview();}
                 }).fail(function(){message("Não foi possível confirmar o resultado. Reabra a lista antes de repetir.",false);}).always(function(){busy=false;$root.find("button").prop("disabled",false);});
             });
             $root.closest(".modal").one("hidden.bs.modal",clear);
