@@ -67,7 +67,7 @@ function thxHestiaFtpAction(#[\SensitiveParameter] array $ctx, array $post): arr
     $after=thxHestiaFtpList($ctx);
     if (!isset($after[$name]) || $after[$name]['path']!==$path) throw new ThxHestiaError('Resultado ou diretório FTP divergente. Confira no Hestia antes de repetir.');
     return ['message'=>$action==='create'?'Conta FTP registrada. Teste o FTPS antes do deploy.':'Nova senha FTP definida.',
-        'login'=>$name,'password'=>$password,'path'=>$path,'remote'=>$after[$name]['remote'],'host'=>$ctx['host'],'accounts'=>$after];
+        'login'=>$name,'password'=>$password,'path'=>$path,'remote'=>$after[$name]['remote'],'host'=>$ctx['host'],'plainhost'=>$ctx['domain'],'accounts'=>$after];
 }
 function thxHestiaAdminFtpPage(int $id,object $admin): void
 {
@@ -94,7 +94,7 @@ function thxHestiaAdminFtpPage(int $id,object $admin): void
         ?>
         <div id="thx-hestia-ftp" data-url="<?=$esc($url)?>" data-token="<?=$esc($_SESSION[$tokenKey])?>">
             <h4>Contas FTP adicionais <small><?=$esc($ctx['domain'])?> · HestiaCP</small></h4>
-            <p>FTPS explícito · porta 21 · <?=$esc($ctx['host'])?>. Use o diretório remoto indicado para o deploy; a raiz virtual é protegida.</p>
+            <p><strong>FTPS recomendado:</strong> <?=$esc($ctx['host'])?> · FTP explícito sobre TLS · porta 21.<br><strong>FTP simples (sem criptografia):</strong> <?=$esc($ctx['domain'])?> · porta 21.<br>Use o diretório remoto indicado para o deploy; a raiz virtual é protegida.</p>
             <div id="thx-ftp-result" role="status"></div>
             <div id="thx-ftp-credentials" class="well well-sm" style="display:none">
                 <label>Dados da nova credencial (exibidos uma vez)</label>
@@ -136,7 +136,7 @@ function thxHestiaAdminFtpPage(int $id,object $admin): void
                 $.ajax({url:url,method:"POST",data:data,dataType:"json",cache:false,timeout:60000}).done(function(r){
                     if(!r.success){message(r.message||"Operação não confirmada.",false);return;}
                     render(r.accounts);message(r.message,true);
-                    var cred=["Servidor: "+r.host,"Protocolo: FTPS explícito (21)","Usuário: "+r.login,"Senha: "+r.password,"Diretório remoto: "+r.remote].join("\n");
+                    var cred=["FTPS recomendado: "+r.host+" (FTP explícito sobre TLS, porta 21)","FTP simples (sem criptografia): "+r.plainhost+" (porta 21)","Usuário: "+r.login,"Senha: "+r.password,"Diretório remoto: "+r.remote].join("\n");
                     $root.find("#thx-ftp-credentials textarea").val(cred);$root.find("#thx-ftp-credentials").show();
                     if(a==="create")$root.find("#thx-ftp-name").val("");
                 }).fail(function(){message("Não foi possível confirmar o resultado. Reabra a lista antes de repetir.",false);}).always(function(){busy=false;$root.find("button").prop("disabled",false);});
