@@ -187,6 +187,7 @@ function thxHestiaTransport(#[\SensitiveParameter] array $ctx, string $command,
         'v-add-web-domain-ftp'=>[5,false], 'v-change-web-domain-ftp-password'=>[4,false],
         'v-list-databases'=>[2,true], 'v-add-database'=>[5,false],
         'v-change-database-password'=>[3,false], 'v-delete-database'=>[2,false],
+        'v-thx-list-user-disk-quota'=>[2,true], 'v-thx-change-user-disk-quota'=>[5,false],
     ];
     if (($allowed[$command] ?? null) !== [count($args),$json]) {
         throw new ThxHestiaError('Comando API não autorizado pelo módulo.');
@@ -303,7 +304,7 @@ function thxHestiaRemoteUser(#[\SensitiveParameter] array $ctx): ?array
     if ($r === null) return null;
     // Whitelist the attributes actually required; never expose e.g. RKEY/2FA.
     return array_intersect_key($r,array_flip(['ROLE','DATE','TIME','PACKAGE','CONTACT','SUSPENDED',
-        'WEB_DOMAINS','DNS_DOMAINS','MAIL_DOMAINS','U_DISK','DISK_QUOTA']));
+        'WEB_DOMAINS','DNS_DOMAINS','MAIL_DOMAINS','MAIL_ACCOUNTS','U_DISK','DISK_QUOTA']));
 }
 
 function thxHestiaCreated(array $row): string

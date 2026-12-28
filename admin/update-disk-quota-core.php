@@ -28,13 +28,35 @@ elseif (isset($_GET['id']))
 
 $hestiaDisk = Capsule::table('tblhosting as h')->join('tblproducts as p','p.id','=','h.packageid')->join('tblservers as s','s.id','=','h.server')->where('h.id',$idServico)->where('p.servertype','hestia')->where('s.type','hestia')->exists();
 if ($hestiaDisk) {
+    ini_set('display_errors','0');
     if (!$admin || (int)($admin->roleid ?? 0)!==1) { http_response_code(403); exit('Acesso administrativo necessário.'); }
-    require_once '../modules/servers/hestia/admin-disk.php';
-    thxHestiaAdminDiskPage($idServico,$admin);
-    exit;
+    require_once '../modules/servers/hestia/admin-disk-billing.php';
+    if (($_SERVER['REQUEST_METHOD']??'')==='POST') {
+        header('Content-Type: application/json; charset=UTF-8');
+        header('Cache-Control: no-store');
+        try { echo json_encode(thxHestiaDiskPost($idServico,$admin,$_POST),JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR); }
+        catch(Throwable $e) { echo json_encode(['success'=>false,'message'=>$e instanceof ThxHestiaError?$e->getMessage():'Não foi possível confirmar a operação; reabra o módulo.'],JSON_UNESCAPED_UNICODE); }
+        exit;
+    }
+    if (($_SERVER['REQUEST_METHOD']??'')!=='GET') {http_response_code(405);exit;}
+    header('Cache-Control: no-store');
+    try {
+        $hestiaCtx=thxHestiaAdminServiceContext($idServico);
+        $hestiaQ=thxHestiaQuotaRead($hestiaCtx);
+        $hestiaBase=thxHestiaQuotaBase($hestiaQ);
+    } catch(Throwable $e) {
+        thxHestiaAdminDiskPage($idServico,$admin);
+        echo '<p class="text-muted">Cota real indisponível: '.htmlspecialchars($e instanceof ThxHestiaError?$e->getMessage():'verificação pendente.',ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8').'</p>';
+        exit;
+    }
+    if ($hestiaBase===null) {
+        thxHestiaAdminDiskPage($idServico,$admin);
+        echo '<p class="text-warning">Configure uma quota finita no pacote Hestia antes de habilitar cobrança.</p>';
+        exit;
+    }
 }
 
-if (!thxServicoUsaCpanel($idServico)) {
+if (!$hestiaDisk && !thxServicoUsaCpanel($idServico)) {
     http_response_code(400);
     exit('Recurso exclusivo para serviços cPanel.');
 }
@@ -63,6 +85,28 @@ if (!$produto)
 
 
 
+if ($hestiaDisk) {
+    try {
+        $espaco=$hestiaBase;
+        $historyPath=thxHestiaDiskHistoryPath($idServico);
+        if (!is_file($historyPath) && $hestiaQ['DISK_QUOTA']!==(string)($espaco*1000)) {
+            thxHestiaDiskInitialPage($idServico,$hestiaQ,$espaco);exit;
+        }
+        $historico=thxHestiaAdminLocked($hestiaCtx,fn()=>thxHestiaDiskHistory($idServico,$servico,$produto,$admin,$hestiaQ,$espaco));
+        $espacoPlano=$espaco;
+        $valorPlano=(float)$servico->amount;
+        $ultimo=end($historico['history']);
+        $espacoAtual=(int)$ultimo['gb_after'];
+        $valorAtual=(float)$ultimo['price_after'];
+        thxHestiaDiskMonths($servico->billingcycle);
+        if (!is_string($_SESSION['thx_hestia_disk_csrf'][$idServico]??null)) $_SESSION['thx_hestia_disk_csrf'][$idServico]=bin2hex(random_bytes(32));
+        $quota=thxHestiaQuotaSummary($hestiaQ,$hestiaCtx['remote_user']);
+    } catch(Throwable $e) {
+        thxHestiaAdminDiskPage($idServico,$admin);
+        echo '<div class="alert alert-warning">'.htmlspecialchars($e instanceof ThxHestiaError?$e->getMessage():'Conciliação de quota pendente.',ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8').'</div>';
+        exit;
+    }
+} else {
 $espaco = round($produto->configoption3 / 1000);
 
 createDiskHistorySnapshot(
@@ -108,7 +152,10 @@ if (!$server)
 
 
 
-if ($_SERVER['REQUEST_METHOD'] == 'POST')
+
+}
+
+if (!$hestiaDisk && $_SERVER['REQUEST_METHOD'] == 'POST')
 {
     header('Content-Type: application/json');
 
@@ -354,10 +401,12 @@ function createDiskHistorySnapshot($serviceid, $produto, $servico, $adminNome, $
     );
 }
 
+if (!$hestiaDisk) {
 $quota = consultarQuotaWHM(
     $server,
     $hospedagem['username']
 );
+}
 
 ?>
 <?=tabelaAndProgressHtml($quota) ?>
@@ -510,7 +559,7 @@ if (!empty($historico['history']))
 
 <script>
 
-var consultarQuotaWHM = <?php echo json_encode(consultarQuotaWHM($server, $hospedagem['username'])); ?>;
+var consultarQuotaWHM = <?php echo json_encode($hestiaDisk ? $quota : consultarQuotaWHM($server, $hospedagem['username'])); ?>;
 console.log('consultarQuotaWHM:', consultarQuotaWHM);
 
 var maxEmails = consultarQuotaWHM.dados.maxpop ?? 0;
@@ -655,6 +704,11 @@ document.getElementById('salvarQuota').onclick = function()
             id: <?php echo $idServico; ?>,
             gb: gb,
             valor: valor
+            <?php if ($hestiaDisk): ?>
+            ,csrf: <?=json_encode($_SESSION['thx_hestia_disk_csrf'][$idServico])?>
+            ,expected_mb: <?=json_encode($hestiaQ['DISK_QUOTA'])?>
+            ,expected_price: <?=json_encode(number_format($valorAtual,2,'.',''))?>
+            <?php endif; ?>
         }
     )
     .done(function(retorno){
@@ -668,14 +722,20 @@ document.getElementById('salvarQuota').onclick = function()
 
         if (retorno.success)
         {
-            document.getElementById('inputAmount').value = retorno.amount;
-
+            var inputAmount=document.getElementById('inputAmount');
+            if(inputAmount)inputAmount.value=retorno.amount;
+            <?php if ($hestiaDisk): ?>
+            document.getElementById('salvarQuota').disabled=true;
+            alert('Quota e valor recorrente atualizados. Reabra a janela para continuar.');
+            <?php else: ?>
             alert(
                 'Quota alterada com sucesso!\n\n' +
                 'O valor foi atualizado no formulário do WHMCS, mas ainda NÃO foi salvo nele.\n\n' +
                 'Clique em "Salvar alterações" no formulário do WHMCS para concluir.'
             );
+            <?php endif; ?>
         }
+        <?php if ($hestiaDisk): ?>else {alert(retorno.message||'Não foi possível confirmar a alteração.');}<?php endif; ?>
 
     })
     .fail(function(xhr, status, error){
