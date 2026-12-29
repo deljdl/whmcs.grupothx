@@ -26,7 +26,8 @@ function thxHestiaLimitValue($value,bool $rate=false): string
 }
 function thxHestiaDomainRateValue($value): string
 {
-    if (!is_string($value)||!preg_match('/^(?:[1-9][0-9]{0,5}|1000000)$/D',$value)) throw new ThxHestiaError('Informe um limite total entre 1 e 1.000.000 destinatários por hora.');
+    if ($value==='unlimited') return $value;
+    if (!is_string($value)||!preg_match('/^(?:[1-9][0-9]{0,5}|1000000)$/D',$value)) throw new ThxHestiaError('Informe um limite total entre 1 e 1.000.000 destinatários por hora ou marque sem teto total.');
     return $value;
 }
 function thxHestiaLimitsBinding(array $ctx,array $row): array
@@ -170,7 +171,7 @@ function thxHestiaAdminPackagePage(int $id,object $admin): void
         $esc=static fn($x)=>htmlspecialchars((string)$x,ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8');
         $url='hestia-resources-core.php?id='.$id.'&section=package';
         $fields=thxHestiaLimitFields();
-        if($state['rateSupported'])$fields['MAIL_RATE_LIMIT']=['E-mails por hora / caixa','Limite padrão de envio para cada caixa do domínio. Exceções individuais continuam valendo.'];
+        if($state['rateSupported'])$fields['MAIL_RATE_LIMIT']=['E-mails por hora / caixa','Limite padrão de envio para cada caixa do domínio. Exceções individuais continuam valendo; 0 bloqueia as caixas que herdam o padrão.'];
         if($state['domainRateSupported'])$fields['DOMAIN_SMTP_RATE']=['Destinatários por hora / domínio','Teto compartilhado entre todas as caixas deste domínio, para SMTP autenticado. A contagem considera cada destinatário e usa a média móvel do Exim.'];
         ?>
         <div id="thx-package" data-url="<?=$esc($url)?>" data-token="<?=$esc($token)?>">
@@ -183,12 +184,13 @@ function thxHestiaAdminPackagePage(int $id,object $admin): void
             <form id="thx-package-form" autocomplete="off">
             <div class="row" style="display:flex;flex-wrap:wrap">
               <?php foreach($fields as $field=>$label):
-                $val=$state['values'][$field];$isTotal=$field==='DOMAIN_SMTP_RATE';$special=$isTotal?'':($field==='MAIL_RATE_LIMIT'?'system':'unlimited');
+                $val=$state['values'][$field];$isTotal=$field==='DOMAIN_SMTP_RATE';$special=$field==='MAIL_RATE_LIMIT'?'system':'unlimited';
                 $isSpecial=$val===$special;?>
               <div class="col-xs-12 col-sm-6 col-md-3 form-group" style="margin-bottom:22px" data-field="<?=$esc($field)?>" data-special="<?=$esc($special)?>">
                 <label for="thx-package-<?=$esc($field)?>"><?=$esc($label[0])?> <i class="fa fa-question-circle text-muted" title="<?=$esc($label[1])?>"></i></label>
                 <input id="thx-package-<?=$esc($field)?>" class="form-control" type="number" min="<?=$isTotal?'1':'0'?>" max="<?=$isTotal?'1000000':'999999999'?>" step="1" <?=$isSpecial?'disabled':''?> value="<?=$isSpecial?'':$esc($val)?>" required>
-                <?php if(!$isTotal): ?><label style="font-weight:normal;margin-top:5px"><input type="checkbox" <?=$isSpecial?'checked':''?>> <?=$field==='MAIL_RATE_LIMIT'?'Herdar do servidor':'Ilimitado'?></label><?php else: ?><small class="text-muted" style="display:block">Total de todas as caixas · SMTP autenticado</small><?php endif; ?>
+                <label style="font-weight:normal;margin-top:5px"><input type="checkbox" <?=$isSpecial?'checked':''?>> <?=$field==='MAIL_RATE_LIMIT'?'Herdar do servidor':($isTotal?'Sem teto total':'Ilimitado')?></label>
+                <?php if($isTotal): ?><small class="text-muted" style="display:block">Total de todas as caixas · SMTP autenticado</small><?php endif; ?>
                 <?php if(isset($state['usage'][$field])): ?><small class="text-muted" style="display:block">Em uso: <span data-used><?=$esc($state['usage'][$field])?></span></small><?php endif; ?>
               </div>
               <?php endforeach; ?>
@@ -215,7 +217,7 @@ function thxHestiaAdminPackagePage(int $id,object $admin): void
             root.find("[data-field]").each(function(){var x=$(this),key=x.attr("data-field"),value=state.values[key],isSpecial=value===x.attr("data-special");x.find("input[type=checkbox]").prop("checked",isSpecial);x.find("input[type=number]").val(isSpecial?"":value).prop("disabled",isSpecial);if(state.usage&&Object.prototype.hasOwnProperty.call(state.usage,key))x.find("[data-used]").text(state.usage[key]);});
             initial=current();
           }
-          root.on("change","[data-field] input[type=checkbox]",function(){var x=$(this).closest("[data-field]"),n=x.find("input[type=number]");n.prop("disabled",this.checked);if(!this.checked&&!n.val())n.val("0");});
+          root.on("change","[data-field] input[type=checkbox]",function(){var x=$(this).closest("[data-field]"),n=x.find("input[type=number]");n.prop("disabled",this.checked);if(!this.checked&&!n.val()&&x.attr("data-field")!=="DOMAIN_SMTP_RATE")n.val("0");});
           form.on("submit",function(e){
             e.preventDefault();if(busy||blocked)return;var values=current();
             if(JSON.stringify(values)===JSON.stringify(initial)){result("Nenhuma configuração alterada.",true);return;}
