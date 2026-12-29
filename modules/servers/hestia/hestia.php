@@ -27,7 +27,7 @@ function hestia_ConfigOptions(): array
         'SSH Access'=>['Type'=>'yesno','Description'=>'Legado: deixe desmarcado. Configure o acesso SSH no pacote Hestia.'],
         'IP Address (optional)'=>['Type'=>'text','Description'=>'IPv4 do domínio; por padrão, usa o IPv4 do servidor atribuído.'],
         'Gerenciamento pelo cliente'=>['Type'=>'yesno','Description'=>'Habilitar e-mail, FTP e bancos na Central do Cliente (somente titular).'],
-        'Limite de FTP adicionais (cliente)'=>['Type'=>'text','Default'=>'5','Description'=>'Máximo de contas FTP adicionais que o cliente pode criar; de 0 a 20.'],
+        'Limite de FTP adicionais (cliente)'=>['Type'=>'text','Default'=>'1','Description'=>'Máximo de contas FTP adicionais que o cliente pode criar; de 0 a 20.'],
     ];
 }
 
@@ -321,13 +321,14 @@ function thxHestiaCreated(array $row): string
     return $stamp;
 }
 
-function thxHestiaMac(#[\SensitiveParameter] array $ctx,string $stamp,bool $terminated = false): string
+function thxHestiaMac(#[\SensitiveParameter] array $ctx,string $stamp,bool $terminated = false,?string $provisioningPackage = null): string
 {
     // Account creation time/date is server-managed and survives password/package
     // changes (RKEY does not). Bind to this exact service and server; a rotation
     // of the API key intentionally requires manual ownership revalidation.
-    $data = json_encode([$terminated ? 'thx-hestia-terminated-v1' : 'thx-hestia-owner-v1',$ctx['serviceid'],$ctx['serverid'],
+    $data = json_encode([$terminated ? 'thx-hestia-terminated-v1' : ($provisioningPackage !== null ? 'thx-hestia-provisioning-v1' : 'thx-hestia-owner-v1'),$ctx['serviceid'],$ctx['serverid'],
         $ctx['host'],$ctx['ip'],$ctx['port'],$ctx['username'],$ctx['domain'],$stamp],JSON_THROW_ON_ERROR);
+    if ($provisioningPackage!==null) $data=json_encode([$data,$provisioningPackage],JSON_THROW_ON_ERROR);
     return hash_hmac('sha256',$data,$ctx['secret']);
 }
 
@@ -339,6 +340,10 @@ function thxHestiaBindingState(#[\SensitiveParameter] array $ctx): ?array
 {
     $stored = $ctx['props']->get('THX Hestia ownership v1');
     if ($stored === null || $stored === '') return null;
+    if (is_string($stored)&&preg_match('/^provisioning-v1:([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}):([A-Za-z0-9][A-Za-z0-9_.-]{0,64}):([a-f0-9]{64})$/D',$stored,$pending)
+        &&hash_equals(thxHestiaMac($ctx,$pending[1],false,thxHestiaPackage($pending[2])),$pending[3])) {
+        return ['stamp'=>$pending[1],'terminated'=>false,'provisioning'=>true,'package'=>$pending[2]];
+    }
     if (!is_string($stored) || !preg_match('/^(v1|terminated-v1):([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}):([a-f0-9]{64})$/D',$stored,$m)
         || !hash_equals(thxHestiaMac($ctx,$m[2],$m[1]==='terminated-v1'),$m[3])) {
         throw new ThxHestiaError('Vínculo de propriedade Hestia inválido ou alterado; confira manualmente antes de administrar a conta.');
@@ -349,7 +354,7 @@ function thxHestiaBindingState(#[\SensitiveParameter] array $ctx): ?array
 function thxHestiaBinding(#[\SensitiveParameter] array $ctx): ?string
 {
     $state = thxHestiaBindingState($ctx);
-    return $state !== null && !$state['terminated'] ? $state['stamp'] : null;
+    return $state !== null && !$state['terminated'] && !($state['provisioning']??false) ? $state['stamp'] : null;
 }
 
 function thxHestiaMarkTerminated(#[\SensitiveParameter] array $ctx,array $state): void
@@ -369,11 +374,13 @@ function thxHestiaMarkTerminated(#[\SensitiveParameter] array $ctx,array $state)
 function thxHestiaBind(#[\SensitiveParameter] array $ctx,array $row,bool $imported=false): void
 {
     $stamp = thxHestiaCreated($row);
-    $value = 'v1:'.$stamp.':'.thxHestiaMac($ctx,$stamp);
+    $pkg=$imported?null:thxHestiaPackage($row['PACKAGE']??null);
+    $value = $imported?'v1:'.$stamp.':'.thxHestiaMac($ctx,$stamp):'provisioning-v1:'.$stamp.':'.$pkg.':'.thxHestiaMac($ctx,$stamp,false,$pkg);
     try {
         // No schema or custom field is created automatically.
         thxHestiaOwnershipField($ctx['pid']);
-        if (thxHestiaBinding($ctx) !== null) throw new ThxHestiaError('Vínculo já existe.');
+        $existing=thxHestiaBindingState($ctx);
+        if ($existing!==null&&!$existing['terminated']) throw new ThxHestiaError('Vínculo já existe.');
         $ctx['props']->save(['THX Hestia ownership v1'=>$value]);
         if ($ctx['props']->get('THX Hestia ownership v1') !== $value) throw new ThxHestiaError('Não confirmou vínculo.');
     } catch (Throwable $e) {
@@ -381,9 +388,11 @@ function thxHestiaBind(#[\SensitiveParameter] array $ctx,array $row,bool $import
     }
 }
 
-function thxHestiaAssertOwned(#[\SensitiveParameter] array $ctx,?array $row): array
+function thxHestiaAssertOwned(#[\SensitiveParameter] array $ctx,?array $row,bool $allowProvisioning=false): array
 {
-    $stamp = thxHestiaBinding($ctx);
+    $binding = thxHestiaBindingState($ctx);
+    if (!$allowProvisioning && ($binding['provisioning']??false)) throw new ThxHestiaError('Provisionamento Hestia pendente; conclua com Criar antes de administrar a conta.');
+    $stamp = $binding !== null && !$binding['terminated'] ? $binding['stamp'] : null;
     if ($stamp === null || $row === null || !hash_equals($stamp,thxHestiaCreated($row))) {
         throw new ThxHestiaError('Não foi possível provar que a conta Hestia pertence a este serviço. Nenhuma alteração executada.');
     }
@@ -579,18 +588,35 @@ function hestia_CreateAccount(#[\SensitiveParameter] array $params): string
                 || ($row['SUSPENDED'] ?? null) !== 'no') throw new ThxHestiaError('Usuário criado, mas não foi possível confirmar seus dados. Confira manualmente antes de repetir.');
             thxHestiaBind($ctx,$row);
         }
-        $row = thxHestiaAssertOwned($ctx,$row);
-        if (($row['PACKAGE'] ?? null) !== $package || ($row['SUSPENDED'] ?? null) !== 'no') {
+        $row = thxHestiaAssertOwned($ctx,$row,true);
+        $binding=thxHestiaBindingState($ctx);
+        $pending=($binding['provisioning']??false)===true;
+        if (($row['PACKAGE'] ?? null) !== $package || ($row['SUSPENDED'] ?? null) !== 'no' || ($pending&&($binding['package']??null)!==$package)) {
             throw new ThxHestiaError('A conta vinculada está suspensa ou usa outro pacote; confira o serviço antes de criar.');
         }
+        if ($pending) {
+            require_once __DIR__.'/initial-limits.php';
+            thxHestiaInitialDisk($ctx,$row);
+        }
         $state = thxHestiaDomainState($ctx,$row,$ip);
-        if ($state === 'complete') return;
+        if ($state === 'complete') {
+            if ($pending) {
+                thxHestiaInitialLimits($ctx,$row);
+                thxHestiaFinishProvisioning($ctx,$binding,$row);
+                thxHestiaScheduleWebSsl($ctx);
+            }
+            return;
+        }
         if ($state === 'partial') throw new ThxHestiaError('Domínio parcialmente configurado no Hestia. Faça a conciliação manual; nada foi excluído.');
         $r = thxHestiaTransport($ctx,'v-add-domain',[$ctx['username'],$ctx['domain'],$ip],false);
         if ($r['code'] !== 0) throw new ThxHestiaError('Conta vinculada; domínio não confirmado. '.thxHestiaCode($r['code']).' Confira antes de repetir.');
-        $row = thxHestiaAssertOwned($ctx,thxHestiaRemoteUser($ctx));
+        $row = thxHestiaAssertOwned($ctx,thxHestiaRemoteUser($ctx),$pending);
         if (thxHestiaDomainState($ctx,$row,$ip) !== 'complete') {
             throw new ThxHestiaError('A criação do domínio não foi integralmente confirmada; confira o Hestia antes de repetir.');
+        }
+        if ($pending) {
+            thxHestiaInitialLimits($ctx,$row);
+            thxHestiaFinishProvisioning($ctx,$binding,$row);
         }
         thxHestiaScheduleWebSsl($ctx);
     });
