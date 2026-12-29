@@ -26,7 +26,18 @@ function thxHestiaInitialCap(string $current,int $maximum): string
 function thxHestiaInitialDisk(#[\SensitiveParameter] array $ctx,array $row): void
 {
     $read=fn()=>thxHestiaInitialIdentity($row,thxHestiaRead($ctx,'v-thx-list-user-disk-quota',[$ctx['username'],'json'],$ctx['username']));
-    $q=$read();
+    try {
+        $q=$read();
+    } catch (ThxHestiaError $e) {
+        // Only hestia_CreateAccount with a signed pending binding calls
+        // this function. The bridge verifies empty account, exact identity,
+        // unlimited default config and inherited nonzero kernel quota.
+        if (($row['PACKAGE']??null)!=='default'||($row['DISK_QUOTA']??null)!=='unlimited') throw $e;
+        $r=thxHestiaTransport($ctx,'v-thx-change-user-disk-quota',
+            [$ctx['username'],'unlimited','1000',$row['DATE'],$row['TIME'],'initial'],false);
+        if ($r['code']!==0) throw new ThxHestiaError('Provisionamento pendente: não conciliou a cota inicial de disco.');
+        $q=$read();
+    }
     $current=thxHestiaInitialNumber($q['DISK_QUOTA']??null,true);
     $base=thxHestiaInitialNumber($q['BASE_QUOTA_MB']??null,true);
     // Existing finite package floors must not be reduced, or raised by an initial override.

@@ -193,7 +193,8 @@ function thxHestiaTransport(#[\SensitiveParameter] array $ctx, string $command,
         'v-thx-list-user-limits'=>[3,true], 'v-thx-change-user-limit'=>[7,false],
         'v-thx-list-user-disk-quota'=>[2,true], 'v-thx-change-user-disk-quota'=>[5,false],
     ];
-    if (($allowed[$command] ?? null) !== [count($args),$json]) {
+    $initialQuota = $command==='v-thx-change-user-disk-quota' && !$json && count($args)===6 && ($args[5]??null)==='initial';
+    if (!$initialQuota && ($allowed[$command] ?? null) !== [count($args),$json]) {
         throw new ThxHestiaError('Comando API não autorizado pelo módulo.');
     }
     $post = ['access_key'=>$ctx['key'],'secret_key'=>$ctx['secret'],
