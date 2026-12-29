@@ -597,13 +597,13 @@ function hestia_CreateAccount(#[\SensitiveParameter] array $params): string
         }
         if ($pending) {
             require_once __DIR__.'/initial-limits.php';
-            thxHestiaInitialDisk($ctx,$row);
+            $initialQuota=thxHestiaInitialDisk($ctx,$row);
         }
         $state = thxHestiaDomainState($ctx,$row,$ip);
         if ($state === 'complete') {
             if ($pending) {
                 thxHestiaInitialLimits($ctx,$row);
-                thxHestiaFinishProvisioning($ctx,$binding,$row);
+                thxHestiaFinishProvisioning($ctx,$binding,$row,$initialQuota);
                 thxHestiaScheduleWebSsl($ctx);
             }
             return;
@@ -617,7 +617,7 @@ function hestia_CreateAccount(#[\SensitiveParameter] array $params): string
         }
         if ($pending) {
             thxHestiaInitialLimits($ctx,$row);
-            thxHestiaFinishProvisioning($ctx,$binding,$row);
+            thxHestiaFinishProvisioning($ctx,$binding,$row,$initialQuota);
         }
         thxHestiaScheduleWebSsl($ctx);
     });

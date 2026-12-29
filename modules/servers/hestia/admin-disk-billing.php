@@ -4,27 +4,8 @@ require_once __DIR__.'/admin-service.php';
 require_once __DIR__.'/disk-quota.php';
 require_once __DIR__.'/admin-disk.php';
 
-function thxHestiaDiskHistoryPath(int $id): string
-{
-    $path=getDiskHistoryFile($id);
-    $dir=dirname($path);
-    if (!is_dir($dir) && !@mkdir($dir,0700,true) && !is_dir($dir)) throw new ThxHestiaError('Histórico de espaço indisponível.');
-    clearstatcache(true,$dir);
-    if (is_link($dir)||!is_dir($dir)||(fileperms($dir)&0022)!==0||is_link($path)||is_link($path.'.pending')) {
-        throw new ThxHestiaError('Diretório de histórico inseguro; revisão necessária.');
-    }
-    return $path;
-}
-function thxHestiaDiskWrite(string $path,array $data): void
-{
-    if (is_link($path)) throw new ThxHestiaError('Arquivo do histórico inseguro.');
-    $tmp=tempnam(dirname($path),'.quota-');
-    if ($tmp===false) throw new ThxHestiaError('Falha ao preparar histórico.');
-    try{
-        $json=json_encode($data,JSON_PRETTY_PRINT|JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR);
-        if (!chmod($tmp,0600)||file_put_contents($tmp,$json,LOCK_EX)!==strlen($json)||!rename($tmp,$path)) throw new ThxHestiaError('Falha ao gravar histórico.');
-    }finally{if(is_file($tmp))@unlink($tmp);}
-}
+require_once __DIR__.'/individual-disk-history.php';
+
 // Individual base is owned by the WHMCS service, not by the shared native package.
 function thxHestiaDiskBase(int $id,array $ctx,array $q): ?int
 {
@@ -144,6 +125,11 @@ function thxHestiaDiskPost(int $id,object $admin,array $post): array
         if (!is_string($post['expected_mb']??null)||$post['expected_mb']!==$q['DISK_QUOTA']) throw new ThxHestiaError('A cota foi alterada. Reabra o módulo.');
         $path=thxHestiaDiskHistoryPath($id);
         if (file_exists($path.'.pending')) throw new ThxHestiaError('Conciliação pendente; nenhuma alteração executada.');
+        if (($post['action']??'')==='adopt_individual') {
+            if ($base!==null||$q['DISK_QUOTA']==='unlimited') throw new ThxHestiaError('Cota existente não é elegível.');
+            $amount=thxHestiaDiskSeedIndividual($id,$ctx,$q,$admin->username);
+            return ['success'=>true,'amount'=>$amount,'message'=>'Cota contratada registrada sem alterar a cobrança. Reabra o módulo.'];
+        }
         if (($post['action']??'')==='initialize_individual') {
             return thxHestiaDiskInitializeIndividual($id,$admin,$post,$ctx,$q,$path);
         }
@@ -225,27 +211,35 @@ function thxHestiaDiskInitialPage(int $id,array $q,?int $base): void
     if(!is_string($_SESSION['thx_hestia_disk_csrf'][$id]??null))$_SESSION['thx_hestia_disk_csrf'][$id]=bin2hex(random_bytes(32));
     $esc=static fn($v)=>htmlspecialchars((string)$v,ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8');
     $current=$q['DISK_QUOTA']==='unlimited'?'Ilimitado':number_format((int)$q['DISK_QUOTA']/1000,2,',','.').' GB';
+    $adopt=$base===null && $q['DISK_QUOTA']!=='unlimited';
+    if($adopt && ((int)$q['DISK_QUOTA']%1000!==0)) {
+        echo '<div class="alert alert-warning">Defina uma cota em GB inteiros antes de registrar a base contratada.</div>';return;
+    }
+    $label=$adopt?'Registrar cota atual':'Aplicar cota base';
+    $action=$adopt?'adopt_individual':($base===null?'initialize_individual':'initialize');
     ?>
-    <div id="thxHestiaDiskInit" data-token="<?=$esc($_SESSION['thx_hestia_disk_csrf'][$id])?>" data-expected="<?=$esc($q['DISK_QUOTA'])?>">
-      <?php if($base===null): ?>
+    <div id="thxHestiaDiskInit" data-token="<?=$esc($_SESSION['thx_hestia_disk_csrf'][$id])?>" data-expected="<?=$esc($q['DISK_QUOTA'])?>" data-action="<?=$esc($action)?>" data-label="<?=$esc($label)?>">
+      <?php if($adopt): ?>
+      <div class="alert alert-info">Cota atual confirmada no servidor: <strong><?=$esc($current)?></strong>. Registre-a como espaço contratado para esta conta, mantendo o valor recorrente atual. Nenhum limite ou preço será alterado.</div>
+      <?php elseif($base===null): ?>
       <div class="alert alert-info">Defina o espaço contratado para esta conta. O pacote compartilhado permanece ilimitado e o valor recorrente não muda. Esta será a base para os próximos upgrades.</div>
       <div class="form-group"><label for="thxInitialGb">Cota inicial (GB)</label><input type="number" min="<?=max(1,(int)ceil(max((int)$q['USED_KIB'],(int)$q['U_DISK']*1024)/1024000))?>" max="99999" step="1" class="form-control" id="thxInitialGb" style="max-width:180px" required></div>
       <?php else: ?>
       <div class="alert alert-info">Pacote <?=$esc($q['PACKAGE'])?>: <?=$base?> GB de base. Cota atual: <?=$esc($current)?>. A inicialização aplica somente o limite do plano, sem cobrança adicional.</div>
       <?php endif; ?>
-      <button type="button" class="btn btn-success" id="thxInitQuota">Aplicar cota base</button>
+      <button type="button" class="btn btn-success" id="thxInitQuota"><?=$esc($label)?></button>
       <div id="thxInitQuotaResult" role="status"></div>
     </div>
     <script>
     (function($){
       var root=$("#thxHestiaDiskInit"),btn=root.find("#thxInitQuota"),msg=root.find("#thxInitQuotaResult");
-      root.find("#thxInitialGb").on("input",function(){btn.data("confirm",false).text("Aplicar cota base");});
+      root.find("#thxInitialGb").on("input",function(){btn.data("confirm",false).text(root.attr("data-label"));});
       btn.on("click",function(){
         var input=root.find("#thxInitialGb");if(input.length&&!input[0].reportValidity())return;
         if(!btn.data("confirm")){btn.data("confirm",true).text("Confirma?");return;}
         btn.prop("disabled",true);
-        $.ajax({url:"update-disk-quota-core.php",type:"POST",dataType:"json",data:{id:<?=$id?>,action:input.length?"initialize_individual":"initialize",gb:input.length?input.val():null,csrf:root.attr("data-token"),expected_mb:root.attr("data-expected")}})
-        .done(function(r){msg.attr("class","alert alert-"+(r.success?"success":"danger")).text(r.message||"Operação não confirmada.");if(!r.success)btn.prop("disabled",false).data("confirm",false).text("Aplicar cota base");})
+        $.ajax({url:"update-disk-quota-core.php",type:"POST",dataType:"json",data:{id:<?=$id?>,action:root.attr("data-action"),gb:input.length?input.val():null,csrf:root.attr("data-token"),expected_mb:root.attr("data-expected")}})
+        .done(function(r){msg.attr("class","alert alert-"+(r.success?"success":"danger")).text(r.message||"Operação não confirmada.");if(!r.success)btn.prop("disabled",false).data("confirm",false).text(root.attr("data-label"));})
         .fail(function(){msg.attr("class","alert alert-danger").text("Resultado incerto. Reabra o módulo e confira antes de repetir.");});
       });
     })(jQuery);

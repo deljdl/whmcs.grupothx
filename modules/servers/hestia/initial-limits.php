@@ -23,7 +23,7 @@ function thxHestiaInitialCap(string $current,int $maximum): string
 {
     return $current==='unlimited'?(string)$maximum:(string)min((int)$current,$maximum);
 }
-function thxHestiaInitialDisk(#[\SensitiveParameter] array $ctx,array $row): void
+function thxHestiaInitialDisk(#[\SensitiveParameter] array $ctx,array $row): array
 {
     $read=fn()=>thxHestiaInitialIdentity($row,thxHestiaRead($ctx,'v-thx-list-user-disk-quota',[$ctx['username'],'json'],$ctx['username']));
     try {
@@ -58,6 +58,7 @@ function thxHestiaInitialDisk(#[\SensitiveParameter] array $ctx,array $row): voi
         || thxHestiaInitialNumber($q['HARD_KIB']??null)!==(string)((int)$target*1024)) {
         throw new ThxHestiaError('Provisionamento pendente: cota inicial de disco não confirmada.');
     }
+    return $q;
 }
 function thxHestiaInitialLimits(#[\SensitiveParameter] array $ctx,array $row): void
 {
@@ -120,7 +121,7 @@ function thxHestiaInitialLimits(#[\SensitiveParameter] array $ctx,array $row): v
         try {logActivity('THX Hestia: limite SMTP total por domínio indisponível para o serviço #'.$ctx['serviceid'].'; limite por caixa confirmado.');}catch(Throwable $ignored){}
     }
 }
-function thxHestiaFinishProvisioning(#[\SensitiveParameter] array $ctx,array $binding,array $row): void
+function thxHestiaFinishProvisioning(#[\SensitiveParameter] array $ctx,array $binding,array $row,array $q): void
 {
     thxHestiaOwnershipField($ctx['pid']);
     $fresh=thxHestiaAssertOwned($ctx,thxHestiaRemoteUser($ctx),true);
@@ -133,5 +134,18 @@ function thxHestiaFinishProvisioning(#[\SensitiveParameter] array $ctx,array $bi
     $ctx['props']->save(['THX Hestia ownership v1'=>$value]);
     if ($ctx['props']->get('THX Hestia ownership v1')!==$value) {
         throw new ThxHestiaError('Provisionamento pendente: não confirmou vínculo final no WHMCS.');
+    }
+    // Administrative history is independent of provisioning success. If
+    // storage is unavailable, explicit adoption in the disk UI remains safe.
+    if (($q['BASE_QUOTA_MB']??null)==='unlimited'&&($q['PACKAGE']??null)==='default') {
+        try {
+            if (($fresh['DISK_QUOTA']??null)!==($q['DISK_QUOTA']??null)) throw new ThxHestiaError('Cota alterada durante o provisionamento.');
+            require_once __DIR__.'/individual-disk-history.php';
+            thxHestiaDiskSeedIndividual($ctx['serviceid'],$ctx,$q,'Provisionamento automático',true);
+        } catch(Throwable $e) {
+            if(function_exists('logActivity')) {
+                try {logActivity('THX Hestia: histórico inicial de espaço pendente de registro no serviço #'.$ctx['serviceid'].'.');}catch(Throwable $ignored){}
+            }
+        }
     }
 }

@@ -50,12 +50,7 @@ if ($hestiaDisk) {
         exit;
     }
     if ($hestiaBase===null) {
-        if ($hestiaQ['DISK_QUOTA']==='unlimited') {
-            thxHestiaDiskInitialPage($idServico,$hestiaQ,null);
-        } else {
-            thxHestiaAdminDiskPage($idServico,$admin);
-            echo '<p class="text-warning">Cota já finita sem histórico individual. Concilie antes de alterar a cobrança.</p>';
-        }
+        thxHestiaDiskInitialPage($idServico,$hestiaQ,null);
         exit;
     }
 }
