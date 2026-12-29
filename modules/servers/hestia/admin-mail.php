@@ -431,7 +431,42 @@ function thxHestiaAdminMailPage(int $id,object $admin): void
         <script>
         (function($){
             var $root=$("#thx-hestia-mail"), url=$root.attr("data-url"), domain=$root.attr("data-domain"), busy=false, token=$root.attr("data-token");
-            var foot="\n\nPara acessar os e-mails pelo navegador: https://webmail."+domain;
+            var shortFooter=<?=json_encode(getFooterWhatsApp($ctx['domain']),JSON_HEX_TAG|JSON_HEX_AMP|JSON_HEX_APOS|JSON_HEX_QUOT)?>;
+            var headers=<?=json_encode([
+                'criado'=>[getHeaderWhatsApp($ctx['domain'],'criado',1),getHeaderWhatsApp($ctx['domain'],'criado',2)],
+                'senha'=>[getHeaderWhatsApp($ctx['domain'],'senha',1),getHeaderWhatsApp($ctx['domain'],'senha',2)],
+            ],JSON_HEX_TAG|JSON_HEX_AMP|JSON_HEX_APOS|JSON_HEX_QUOT)?>;
+            function supportFooter(requestChange){
+                return "-------------\n\n"+
+                    "Para acessar os e-mails @"+domain+" pelo navegador acesse o link https://webmail."+domain+"\n\n"+
+                    (requestChange?"Você pode solicitar a alteração das senhas dos e-mails sempre que desejar.":"Você pode alterar as senhas dos e-mails sempre que desejar.")+"\n\n"+
+                    "Caso precise configurar e-mails @"+domain+" em gerenciadores de e-mail (*outlook*, *livemail*, *gmail*, *hotmail*, etc) ou em outros dispositivos (*celular*, *ipad*, *iphone*, etc) basta solicitar.\n\n"+
+                    "Sempre que precisar que um e-mail seja criado ou excluído é só falar conosco por qualquer um dos canais de atendimento.";
+            }
+            function credentialText(kind,parts){
+                return parts.length?headers[kind][parts.length===1?0:1]+parts.join("")+shortFooter:"";
+            }
+            function listPasswordsText(parts){
+                var total=parts.length;
+                return "📋 *Lista de E-mails @"+domain+"*\n📋*"+total+" e-mail"+(total!==1?"s":"")+" com as senhas salvas no sistema*\n\n"+parts.join("")+supportFooter(true);
+            }
+            function listEmailsText(emails){
+                var total=emails.length;
+                return "📋 *Lista de E-mails @"+domain+"*\n📋*"+total+" e-mail"+(total!==1?"s":"")+"*\n\n"+
+                    emails.map(function(e){return "📧 "+e+"\n";}).join("")+"\n\n"+
+                    "🌐 *Para acessar os e-mails @"+domain+" pelo navegador acesse o link:* https://webmail."+domain;
+            }
+            function instructionsText(){
+                return "Para configurar os e-mails @"+domain+" em gerenciadores de e-mail (*outlook*, *livemail*, *gmail*, *hotmail*, etc) ou em outros dispositivos (*celular*, *ipad*, *iphone*, etc)\n\n"+
+                    "_Com SSL/TLS (Recomendado)_\n"+
+                    "*Servidor de Entrada:* mail."+domain+"\n"+
+                    "*Porta do servidor de Entrada:* 993 para IMAP e 995 para POP3\n"+
+                    "*Servidor de Saída:* mail."+domain+"\n"+
+                    "*Porta do servidor de Saída:* 465 (SSL/TLS) ou 587 (STARTTLS)\n"+
+                    "*Usuário:* endereço de e-mail completo\n"+
+                    "*Senha:* senha da caixa postal\n"+
+                    "Autenticação SMTP obrigatória.\n\n"+supportFooter(false);
+            }
             function show(msg,ok){$root.find("#thx-mail-result").attr("class","alert alert-"+(ok?"success":"danger")).text(msg);}
             function lock(){busy=true;$root.find("button").prop("disabled",true);}
             function unlock(){busy=false;$root.find("button").prop("disabled",false);}
@@ -464,7 +499,7 @@ function thxHestiaAdminMailPage(int $id,object $admin): void
             function visibleRows(){return $root.find("tbody tr:visible");}
             function selected(){return $root.find(".thx-mail-check:checked").map(function(){return this.value;}).get();}
             function updateCount(){$root.find("#thx-mail-count").text(selected().length);}
-            function formatSaved(account,password){return "*Email:* "+account+"@"+domain+"\n*Senha:* "+password+"\n";}
+            function formatSaved(account,password){return "*Email:* "+account+"@"+domain+"\n*Senha:* "+password+"\n\n";}
             function batch(action,accounts,extra,done){
                 if(!accounts.length){show("Nenhuma conta selecionada.",false);return;}
                 if(accounts.length>50){show("Processe até 50 contas por vez.",false);return;}
@@ -497,11 +532,11 @@ function thxHestiaAdminMailPage(int $id,object $admin): void
                 if(action==="show-create"){$root.find("#thx-mail-list").hide();$root.find("#thx-mail-new-panel").show();return;}
                 if(action==="cancel-create"){$root.find("#thx-mail-new-panel").hide();$root.find("#thx-mail-list").show();return;}
                 if(action==="instructions"){
-                    copyText("Para configurar os e-mails @"+domain+" em Outlook, celular ou outro aplicativo:\n\n*Com SSL/TLS (recomendado)*\nUsuário: endereço de e-mail completo\nSenha: senha da caixa postal\nServidor de entrada: mail."+domain+"\nPortas: IMAP 993 / POP3 995\nServidor de saída: mail."+domain+"\nPorta SMTP: 465 (SSL/TLS) ou 587 (STARTTLS)\nAutenticação SMTP obrigatória."+foot,$b);return;
+                    copyText(instructionsText(),$b);return;
                 }
                 if(action==="list"){
                     var emails=visibleRows().map(function(){return $(this).attr("data-email");}).get();
-                    copyText("📋 *Lista de E-mails @"+domain+"*\n📋 *"+emails.length+" e-mail(s)*\n\n"+emails.map(function(e){return "📧 "+e;}).join("\n")+foot,$b);return;
+                    copyText(listEmailsText(emails),$b);return;
                 }
                 if(action==="list-passwords"){
                     var names=visibleRows().filter('[data-saved="1"]').map(function(){return $(this).attr("data-account");}).get();
@@ -511,21 +546,21 @@ function thxHestiaAdminMailPage(int $id,object $admin): void
                         unlock();
                         if(!r.success){show(r.message||"Não foi possível recuperar as senhas.",false);return;}
                         var passwords=(r.accounts||[]).map(function(item){return formatSaved(item.account,item.password);});
-                        if(passwords.length)copyText("📋 *Lista de E-mails @"+domain+" com senhas salvas*\n\n"+passwords.join("\n")+foot,$b);
+                        if(passwords.length)copyText(listPasswordsText(passwords),$b);
                         if(r.missing)show(r.missing+" senha(s) não localizada(s). Atualize a lista.",false);
                     }).fail(function(){unlock();show("Não foi possível recuperar as senhas.",false);});return;
                 }
                 if(action==="create-batch"){
                     var names=Array.from(new Set($root.find("#thx-mail-new").val().split(/\r?\n/).map(function(v){return v.trim().toLowerCase();}).filter(Boolean)));
-                    batch("create",names,{quota:$root.find("#thx-mail-quota").val()},function(lines,passwords,failed,ok){refresh(ok+" conta(s) criada(s)."+(lines.length?"\n"+lines.join("\n"):""),!failed,passwords.length?passwords.join("\n")+foot:"");});return;
+                    batch("create",names,{quota:$root.find("#thx-mail-quota").val()},function(lines,passwords,failed,ok){refresh(ok+" conta(s) criada(s)."+(lines.length?"\n"+lines.join("\n"):""),!failed,credentialText("criado",passwords));});return;
                 }
                 if(action==="password-batch"||action==="delete-batch"){
                     var names=selected();if(!names.length){show("Selecione ao menos uma conta.",false);return;}
                     if(!confirmButton($b,action+":"+JSON.stringify(names)))return;
-                    batch(action==="password-batch"?"password":"delete",names,{},function(lines,passwords,failed,ok){refresh(ok+" conta(s) processada(s)."+(lines.length?"\n"+lines.join("\n"):""),!failed,passwords.length?passwords.join("\n")+foot:"");});return;
+                    batch(action==="password-batch"?"password":"delete",names,{},function(lines,passwords,failed,ok){refresh(ok+" conta(s) processada(s)."+(lines.length?"\n"+lines.join("\n"):""),!failed,credentialText("senha",passwords));});return;
                 }
                 if(action==="copy-message"||action==="copy-password"){
-                    lock();api("copy",account).done(function(r){unlock();if(r.success&&r.password){copyText(action==="copy-password"?r.password:"*Dados do e-mail*\n\n"+formatSaved(account,r.password)+foot,$b);}else show(r.message||"Senha não localizada.",false);}).fail(function(){unlock();show("Não foi possível recuperar a senha.",false);});return;
+                    lock();api("copy",account).done(function(r){unlock();if(r.success&&r.password){copyText(action==="copy-password"?r.password:credentialText("criado",[formatSaved(account,r.password)]),$b);}else show(r.message||"Senha não localizada.",false);}).fail(function(){unlock();show("Não foi possível recuperar a senha.",false);});return;
                 }
                 if(action==="rate"){
                     $root.find("#thx-mail-edit-quota").hide();
@@ -569,7 +604,7 @@ function thxHestiaAdminMailPage(int $id,object $admin): void
                 else if(action==="unblock"){if(!confirmButton($b,"unblock:"+account))return;}
                 else if(action==="test"){if(!confirmButton($b,"test:"+account))return;}
                 lock();api(action,account,data).done(function(r){
-                    if(r.success)refresh(r.message,true,r.password?formatSaved(account,r.password)+foot:"");
+                    if(r.success)refresh(r.message,true,r.password?credentialText(action==="password"?"senha":"criado",[formatSaved(account,r.password)]):"");
                     else {show(r.message||"Operação não confirmada.",false);unlock();}
                 }).fail(function(){show("Resultado não confirmado. Atualize a lista antes de repetir.",false);unlock();});
             });
