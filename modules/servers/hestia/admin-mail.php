@@ -21,7 +21,7 @@ function thxHestiaMailQuota($v): string
     return $v;
 }
 
-function thxHestiaMailContext(int $id): array
+function thxHestiaMailContext(int $id,bool $verifyRemote=true): array
 {
     $db = \WHMCS\Database\Capsule::class;
     $h = $db::table('tblhosting')->where('id',$id)->first(['id','server','packageid','username','domain','domainstatus']);
@@ -39,6 +39,10 @@ function thxHestiaMailContext(int $id): array
         'serversecure'=>$s->secure, 'serverusername'=>$s->username,
         'serveraccesshash'=>decryptPassword($s->accesshash), 'model'=>$model
     ]);
+    if (!$verifyRemote) {
+        if (thxHestiaBinding($ctx)===null) throw new ThxHestiaError('Vínculo do serviço inválido. Atualize a lista.');
+        return $ctx;
+    }
     $row = thxHestiaAssertOwned($ctx,thxHestiaRemoteUser($ctx));
     if (($row['SUSPENDED'] ?? null) !== 'no') throw new ThxHestiaError('Conta de hospedagem suspensa ou estado não confirmado.');
     $mail = thxHestiaDomain($ctx,'v-list-mail-domain');
@@ -134,11 +138,76 @@ function thxHestiaMailTest(#[\SensitiveParameter] array $ctx,string $name,#[\Sen
     } finally {curl_close($ch);fclose($stream);}
 }
 
+// Fast, local copying only. The remote identity was confirmed while rendering
+// this admin-only list; never send all passwords in HTML or store them in session.
+function thxHestiaMailCopyIdentity(array $ctx): array
+{
+    $stamp=thxHestiaBinding($ctx);
+    if (!is_string($stamp)) throw new ThxHestiaError('Vínculo do serviço inválido. Atualize a lista.');
+    return [$ctx['serviceid'],$ctx['serverid'],$ctx['pid'],$ctx['host'],$ctx['ip'],$ctx['port'],
+        $ctx['username'],$ctx['domain'],$stamp];
+}
+function thxHestiaMailCopyView(array $ctx): array
+{
+    return ['token'=>bin2hex(random_bytes(24)),'expires'=>time()+900,
+        'identity'=>thxHestiaMailCopyIdentity($ctx),'rows'=>[]];
+}
+function thxHestiaMailStoreCopyView(int $id,array $view): void
+{
+    $views=$_SESSION['thx_hestia_mail_copy_views']??[];
+    if(!is_array($views))$views=[];
+    foreach($views as $key=>$old) if(!is_array($old)||($old['expires']??0)<time())unset($views[$key]);
+    unset($views[$id]);
+    while(count($views)>=10)unset($views[array_key_first($views)]);
+    $views[$id]=$view;
+    $_SESSION['thx_hestia_mail_copy_views']=$views;
+}
+function thxHestiaMailLocalCopy(array $ctx,array $post): array
+{
+    $view=$_SESSION['thx_hestia_mail_copy_views'][$ctx['serviceid']]??null;
+    if(!is_array($view)||!is_string($post['view']??null)||!is_string($view['token']??null)
+        ||!hash_equals($view['token'],$post['view'])||($view['expires']??0)<time()
+        ||($view['identity']??null)!==thxHestiaMailCopyIdentity($ctx)||!is_array($view['rows']??null)) {
+        throw new ThxHestiaError('Lista expirada ou serviço alterado. Atualize a lista de e-mails.');
+    }
+    $single=($post['action']??'')==='copy';
+    $names=$single?[$post['account']??null]:($post['accounts']??null);
+    if(!is_array($names)||!array_is_list($names)||count($names)<1||count($names)>500) {
+        throw new ThxHestiaError('Selecione de 1 a 500 contas da lista.');
+    }
+    $result=[];$missing=0;$seen=[];
+    foreach($names as $name){
+        $name=thxHestiaMailNameFromInput($name,$ctx['domain']);
+        if(isset($seen[$name]))continue;
+        $seen[$name]=true;
+        $row=$view['rows'][$name]??null;
+        if(!is_array($row))throw new ThxHestiaError('Conta não confirmada nesta lista. Atualize a lista de e-mails.');
+        $password=$ctx['vault']->get($name,$row);
+        if($password===null){$missing++;continue;}
+        $result[]=['account'=>$name,'password'=>$password];
+    }
+    if($single){
+        if(count($result)!==1)throw new ThxHestiaError('Nenhuma senha salva para esta caixa.');
+        return ['message'=>'Senha recuperada.','password'=>$result[0]['password']];
+    }
+    return ['accounts'=>$result,'missing'=>$missing,'message'=>'Senhas recuperadas.'];
+}
+// Newer Hestia versions can include the relevant account fields in the list.
+// If fields are absent, retain the existing per-account verification.
+function thxHestiaMailListRow(array $ctx,string $name,array $row): array
+{
+    if(in_array($row['SUSPENDED']??null,['yes','no'],true)
+        &&is_string($row['RATE_LIMIT']??null)&&preg_match('/^(?:[0-9]+)?$/D',$row['RATE_LIMIT'])
+        &&is_string($row['DATE']??null)&&preg_match('/^\d{4}-\d{2}-\d{2}$/D',$row['DATE'])
+        &&is_string($row['TIME']??null)&&preg_match('/^\d{2}:\d{2}:\d{2}$/D',$row['TIME'])) return $row;
+    return thxHestiaMailRead($ctx,$name);
+}
+
 function thxHestiaMailAction(#[\SensitiveParameter] array $ctx,array $post): array
 {
     $name=thxHestiaMailNameFromInput($post['account'] ?? null,$ctx['domain']);
     $action=$post['action'] ?? '';
-    if (!in_array($action,['create','password','quota','rate','delete','block','unblock','copy','test'],true)) {
+    if (!in_array($action,['create','password','quota','rate','delete','block','unblock','test'],true)) {
         throw new ThxHestiaError('Ação inválida.');
     }
     $list=thxHestiaMailList($ctx);
@@ -154,10 +223,9 @@ function thxHestiaMailAction(#[\SensitiveParameter] array $ctx,array $post): arr
     }
     if (!array_key_exists($name,$list)) throw new ThxHestiaError('Caixa postal não localizada.');
     $before=thxHestiaMailRead($ctx,$name);
-    if ($action==='copy' || $action==='test') {
+    if ($action==='test') {
         $password=$ctx['vault']->get($name,$before);
         if ($password===null) throw new ThxHestiaError('Nenhuma senha salva para esta caixa.');
-        if ($action==='copy') return ['message'=>'Senha recuperada.','password'=>$password];
         if ($before['SUSPENDED']!=='no' || $before['RATE_LIMIT']==='0') throw new ThxHestiaError('Envio indisponível para esta caixa.');
         return thxHestiaMailTest($ctx,$name,$password);
     }
@@ -252,19 +320,21 @@ function thxHestiaAdminMailPage(int $id,object $admin): void
             if (!is_string($token) || $token==='' || !is_string($_POST['csrf'] ?? null) || !hash_equals($token,$_POST['csrf'])) {
                 throw new ThxHestiaError('Sessão expirada. Reabra o módulo.');
             }
-            $ctx=thxHestiaMailContext($id);
+            $copy=in_array($_POST['action']??null,['copy','copy-list'],true);
+            $ctx=thxHestiaMailContext($id,!$copy);
             $ctx['vault']=new ThxHestiaMailVault($ctx);
-            $out=$ctx['vault']->locked(fn()=>thxHestiaMailAction($ctx,$_POST));
+            $out=$ctx['vault']->locked(fn()=>$copy?thxHestiaMailLocalCopy($ctx,$_POST):thxHestiaMailAction($ctx,$_POST));
             echo json_encode(['success'=>true]+$out,JSON_UNESCAPED_UNICODE|JSON_INVALID_UTF8_SUBSTITUTE);
             return;
         }
         $ctx=thxHestiaMailContext($id); $list=thxHestiaMailList($ctx);
         $ctx['vault']=new ThxHestiaMailVault($ctx);
+        $copyView=thxHestiaMailCopyView($ctx);
         if (!is_string($_SESSION['thx_hestia_mail_csrf'] ?? null)) $_SESSION['thx_hestia_mail_csrf']=bin2hex(random_bytes(32));
         $esc=static fn($s)=>htmlspecialchars((string)$s,ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8');
         $endpoint='automacao-emails-core.php?id='.$id;
         ?>
-        <div id="thx-hestia-mail" data-url="<?=$esc($endpoint)?>" data-token="<?=$esc($_SESSION['thx_hestia_mail_csrf'])?>" data-domain="<?=$esc($ctx['domain'])?>">
+        <div id="thx-hestia-mail" data-url="<?=$esc($endpoint)?>" data-token="<?=$esc($_SESSION['thx_hestia_mail_csrf'])?>" data-domain="<?=$esc($ctx['domain'])?>" data-copy-view="<?=$esc($copyView['token'])?>">
             <div id="thx-mail-result" role="status" style="white-space:pre-wrap;overflow-wrap:anywhere"></div>
             <div id="thx-mail-whats" style="display:none;margin:10px 0">
                 <pre id="thx-mail-whats-text" style="white-space:pre-wrap;overflow-wrap:anywhere;margin-bottom:6px"></pre>
@@ -305,9 +375,10 @@ function thxHestiaAdminMailPage(int $id,object $admin): void
                         <thead><tr><th width="30"><input type="checkbox" id="thx-mail-select-all"></th><th>E-mail</th><th>Cota</th><th>Uso</th><th>%</th><th>Envios/h</th><th>Envio</th><th width="180"></th></tr></thead>
                         <tbody>
                         <?php foreach ($list as $name=>$row):
-                            try {$name=thxHestiaMailAccountName((string)$name);$mail=thxHestiaMailRead($ctx,$name);} catch(Throwable $e){$mail=null;}
+                            try {$name=thxHestiaMailAccountName((string)$name);$mail=thxHestiaMailListRow($ctx,$name,is_array($row)?$row:[]);} catch(Throwable $e){$mail=null;}
                             $rate=$mail['RATE_LIMIT'] ?? null; $suspended=$mail['SUSPENDED'] ?? null; $full=$name.'@'.$ctx['domain'];
                             $saved=$mail && $ctx['vault']->has($name,$mail);
+                            if($saved)$copyView['rows'][$name]=['DATE'=>$mail['DATE'],'TIME'=>$mail['TIME']];
                             $q=$row['QUOTA'] ?? ''; $used=$row['U_DISK'] ?? '';
                             $pct=is_numeric($q)&& (float)$q>0 && is_numeric($used) ? number_format(100*(float)$used/(float)$q,1,',','.') .'%' : '—';
                         ?>
@@ -356,6 +427,7 @@ function thxHestiaAdminMailPage(int $id,object $admin): void
                 </div>
             </div>
         </div>
+        <?php thxHestiaMailStoreCopyView($id,$copyView); ?>
         <script>
         (function($){
             var $root=$("#thx-hestia-mail"), url=$root.attr("data-url"), domain=$root.attr("data-domain"), busy=false, token=$root.attr("data-token");
@@ -382,7 +454,7 @@ function thxHestiaAdminMailPage(int $id,object $admin): void
                 $b.data("thx-confirm",state);return false;
             }
             function api(action,account,extra){
-                return $.ajax({url:url,type:"POST",data:$.extend({action:action,account:account,csrf:token},extra||{}),dataType:"json"});
+                return $.ajax({url:url,type:"POST",data:$.extend({action:action,account:account,csrf:token,view:$root.attr("data-copy-view")},extra||{}),dataType:"json"});
             }
             function copyText(text,$b){
                 function feedback(){var old=$b.html();$b.text("Copiado!");setTimeout(function(){$b.html(old);},2000);}
@@ -433,7 +505,15 @@ function thxHestiaAdminMailPage(int $id,object $admin): void
                 }
                 if(action==="list-passwords"){
                     var names=visibleRows().filter('[data-saved="1"]').map(function(){return $(this).attr("data-account");}).get();
-                    batch("copy",names,{},function(lines,passwords,failed){unlock();if(passwords.length)copyText("📋 *Lista de E-mails @"+domain+" com senhas salvas*\n\n"+passwords.join("\n")+foot,$b);if(failed)show(lines.join("\n"),false);});return;
+                    if(!names.length){show("Nenhuma senha salva na lista.",false);return;}
+                    if(names.length>500){show("Filtre até 500 contas por vez.",false);return;}
+                    lock();api("copy-list","",{accounts:names}).done(function(r){
+                        unlock();
+                        if(!r.success){show(r.message||"Não foi possível recuperar as senhas.",false);return;}
+                        var passwords=(r.accounts||[]).map(function(item){return formatSaved(item.account,item.password);});
+                        if(passwords.length)copyText("📋 *Lista de E-mails @"+domain+" com senhas salvas*\n\n"+passwords.join("\n")+foot,$b);
+                        if(r.missing)show(r.missing+" senha(s) não localizada(s). Atualize a lista.",false);
+                    }).fail(function(){unlock();show("Não foi possível recuperar as senhas.",false);});return;
                 }
                 if(action==="create-batch"){
                     var names=Array.from(new Set($root.find("#thx-mail-new").val().split(/\r?\n/).map(function(v){return v.trim().toLowerCase();}).filter(Boolean)));
