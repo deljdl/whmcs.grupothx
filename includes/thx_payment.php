@@ -50,10 +50,33 @@ function thx_payment_data($invoiceId, $invoice)
     // Fallback: Pix simples THX se o gateway não tiver dados de pagamento utilizáveis.
     $data['barcode'] = '';
     $data['boleto'] = '';
-    $pix = @file_get_contents('https://pix.grupothx.com/?valor='
-        . rawurlencode($data['total']) . '&id=A' . $invoiceId . '&cc=true', false,
-        stream_context_create(['http' => ['timeout' => 5]]));
-    $data['pix'] = $pix === false ? '' : trim($pix);
+    $url = 'https://pix.grupothx.com/?valor='
+        . rawurlencode($data['total']) . '&id=A' . (int) $invoiceId . '&cc=true';
+    $pix = false;
+    if (function_exists('curl_init')) {
+        $curl = curl_init($url);
+        if ($curl !== false) {
+            curl_setopt_array($curl, [
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_CONNECTTIMEOUT => 3,
+                CURLOPT_TIMEOUT => 5,
+                CURLOPT_SSL_VERIFYPEER => true,
+                CURLOPT_SSL_VERIFYHOST => 2,
+                CURLOPT_FOLLOWLOCATION => false,
+            ]);
+            $response = curl_exec($curl);
+            if (curl_getinfo($curl, CURLINFO_HTTP_CODE) === 200 && is_string($response)) {
+                $pix = $response;
+            }
+            curl_close($curl);
+        }
+    } elseif (filter_var(ini_get('allow_url_fopen'), FILTER_VALIDATE_BOOLEAN)) {
+        $pix = @file_get_contents($url, false,
+            stream_context_create(['http' => ['timeout' => 5, 'follow_location' => 0]]));
+    }
+    // Não apresentar HTML de erro ou resposta incompleta como código de pagamento.
+    $pix = is_string($pix) ? trim($pix) : '';
+    $data['pix'] = preg_match('/^000201[^\\r\\n]{20,}6304[0-9A-Fa-f]{4}$/D', $pix) ? $pix : '';
     $data['notify_receipt'] = $data['pix'] !== '';
     return $data;
 }
