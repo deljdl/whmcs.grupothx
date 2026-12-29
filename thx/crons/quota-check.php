@@ -1,23 +1,5 @@
 <?php
-// A API do WHMCS fornece uso e limite em MB. Não arredondar antes de comparar.
-function nivelAvisoQuotaThx($uso, $limite): int
-{
-   if (!is_numeric($uso) || !is_numeric($limite) || $uso < 0 || $limite <= 0) {
-      return 0;
-   }
-
-   $livre = max(0, $limite - $uso);
-   if ($livre <= 100 || ($livre <= 1024 && $uso * 100 >= $limite * 99)) {
-      return 3;
-   }
-   if ($livre <= 1024 && $uso * 100 >= $limite * 95) {
-      return 2;
-   }
-   if ($livre < 2048 && $uso * 100 >= $limite * 90) {
-      return 1;
-   }
-   return 0;
-}
+require_once __DIR__ . '/quota-avisos-core.php';
 
 function podeRepetirAvisoQuotaThx(int $nivel, int $nivelAnterior, int $diaAnterior, DateTimeImmutable $hoje): bool
 {
@@ -51,13 +33,29 @@ function listaHospedagemsComQuotaNoLImite(string $controleDir)
       throw new RuntimeException('Erro ao consultar as cotas no WHMCS.');
    }
 
-   $hoje = new DateTimeImmutable('today');
+   // O WHMCS pode devolver métricas antigas do cPanel ou uma lista paginada.
+   // Acrescenta todos os serviços Hestia ativos sem criar um segundo cron.
+   $servicos = [];
    foreach (($lista->products->product ?? []) as $res) {
+      $servicos[(int) ($res->id ?? 0)] = $res;
+   }
+   foreach (thxQuotaAvisoHestiaAtivos() as $res) {
+      $servicos[(int) $res->id] = $res;
+   }
+   $hoje = new DateTimeImmutable('today');
+   foreach ($servicos as $res) {
       if (($res->status ?? null) !== 'Active') {
          continue;
       }
-      $nivel = nivelAvisoQuotaThx($res->diskusage ?? null, $res->disklimit ?? null);
       $servico = (int) ($res->id ?? 0);
+      $hestia = thxQuotaAvisoHestiaDados($servico);
+      if ($hestia === []) {
+         continue;
+      }
+      if ($hestia !== false) {
+         $res = (object) array_replace((array) $res, $hestia);
+      }
+      $nivel = nivelAvisoQuotaThx($res->diskusage ?? null, $res->disklimit ?? null);
       $cliente = (int) ($res->clientid ?? 0);
       if (!$nivel || $servico <= 0 || $cliente <= 0) {
          continue;

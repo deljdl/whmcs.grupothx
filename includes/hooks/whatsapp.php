@@ -441,7 +441,13 @@ function sendMessageWhatsAvisoExcluirSite($vars)
 
 function sendMessageWhatsEspacoEmDiscoAviso($vars)
 {
-    $dados = getDadosHospedagemById($vars['relid']);
+    try {
+        $hestia = thxQuotaAvisoHestiaParaEnvio((int)$vars['relid']);
+    } catch (Throwable $e) {
+        return;
+    }
+    if ($hestia === []) return;
+    $dados = $hestia === false ? getDadosHospedagemById($vars['relid']) : $hestia;
     $aviso = dadosAvisoEspacoDiscoThx($dados);
     if (!$aviso) {
         return;

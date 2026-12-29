@@ -12,6 +12,8 @@ if (!defined("WHMCS")){
 
 
 
+require_once dirname(__DIR__,2).'/thx/crons/quota-avisos-core.php';
+
 // Mantém os limites de alerta de thx/crons/quota-check.php.
 function dadosAvisoEspacoDiscoThx(array $dados): array
 {
@@ -77,8 +79,18 @@ add_hook('EmailPreSend', 1, function($vars) {
         return;
     }
 
-    $dadosArray = localAPI('GetClientsProducts', ['serviceid' => $vars['relid']], false);
-    $dados = $dadosArray['products']['product'][0] ?? [];
+    try {
+        $hestia = thxQuotaAvisoHestiaParaEnvio((int)$vars['relid']);
+    } catch (Throwable $e) {
+        return ['abortsend'=>true];
+    }
+    if ($hestia === []) return ['abortsend'=>true];
+    if ($hestia === false) {
+        $dadosArray = localAPI('GetClientsProducts', ['serviceid' => $vars['relid']], false);
+        $dados = $dadosArray['products']['product'][0] ?? [];
+    } else {
+        $dados = $hestia;
+    }
     $campos = dadosAvisoEspacoDiscoThx($dados);
     if (!$campos) {
         return;
