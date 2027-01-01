@@ -33,8 +33,11 @@ function thxHestiaDbList(#[\SensitiveParameter] array $ctx): array
             || !is_string($row['DBUSER']??null) || !is_string($row['TYPE']??null)
             || !is_string($row['HOST']??null) || !is_string($row['CHARSET']??null)
             || !is_string($row['U_DISK']??null) || !in_array($row['SUSPENDED']??null,['yes','no'],true)
-            || !is_string($row['DATE']??null) || !preg_match('/^\d{4}-\d{2}-\d{2}$/D',$row['DATE'])
-            || !is_string($row['TIME']??null) || !preg_match('/^\d{2}:\d{2}:\d{2}$/D',$row['TIME'])) {
+            || !is_string($row['DATE']??null) || !is_string($row['TIME']??null)
+            // Imported accounts may have neither creation date nor time.
+            || !(($row['DATE']==='' && $row['TIME']==='')
+                || (preg_match('/^\d{4}-\d{2}-\d{2}$/D',$row['DATE'])
+                    && preg_match('/^\d{2}:\d{2}:\d{2}$/D',$row['TIME'])))) {
             throw new ThxHestiaError('Estrutura de banco não confirmada pelo Hestia.');
         }
         thxHestiaDbName($ctx,$key,63,false);
